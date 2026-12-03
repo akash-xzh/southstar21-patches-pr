@@ -597,14 +597,45 @@ public final class InstagramBridge {
         String actionPath = wantFollow
                 ? "/friendships/create/" + uid + "/"
                 : "/friendships/destroy/" + uid + "/";
+
+        if (wantFollow && !username.isEmpty()) {
+            // Human-like flow: feed warm-up -> open profile (usernameinfo) -> follow.
+            // Real app always has background feed traffic; a follow with zero browsing
+            // history is the strongest bot signal, so warm up first.
+            warmUpFeed(auth);
+            try {
+                request(auth, "GET", IG_API + "/users/" + URLEncoder.encode(username, "UTF-8") + "/usernameinfo/", null);
+            } catch (Throwable ignored) {}
+        }
+
         Map<String, String> form = new LinkedHashMap<>();
         form.put("user_id", uid);
         if (!auth.myUid.isEmpty()) form.put("_uid", auth.myUid);
         form.put("radio_type", radioType());
         form.put("container_module", "profile");
-        if (wantFollow) form.put("include_follow_friction_check", "1");
+        if (wantFollow) {
+            form.put("include_follow_friction_check", "1");
+            // Full telemetry params copied from real app follow builder LX/0GiT;->A01
+            form.put("nav_chain", navChainSearchToProfile());
+            if (!lastSearchSessionId.isEmpty()) form.put("chaining_session_id", lastSearchSessionId);
+            if (!lastSearchSessionId.isEmpty()) form.put("search_session_id", lastSearchSessionId);
+            if (!lastQueryText.isEmpty()) form.put("query_text", lastQueryText);
+            if (!lastRankToken.isEmpty()) form.put("rank_token", lastRankToken);
+            form.put("follow_source", "search");
+            form.put("entrypoint", "search_result");
+            form.put("delivery_class", "organic");
+            form.put("check_pastis", "false");
+            form.put("is_suggested_user", "false");
+            form.put("keep_notification_subscription", "false");
+            pendingNavChain = navChainSearchToProfile();
+        }
 
-        HttpResult res = request(auth, "POST", IG_API + actionPath, form);
+        HttpResult res;
+        try {
+            res = request(auth, "POST", IG_API + actionPath, form);
+        } finally {
+            pendingNavChain = "";
+        }
         JSONObject json = parseJson(res.body);
         String apiStatus = json != null ? json.optString("status", "") : "";
         if (res.code < 200 || res.code >= 300 || !"ok".equalsIgnoreCase(apiStatus)) {
@@ -739,7 +770,12 @@ public final class InstagramBridge {
         }
         if (!username.isEmpty()) {
             String enc = URLEncoder.encode(username, "UTF-8");
-            // 1. Primary: /users/search/ matching real app LX/0Sxn;->A01 params
+            // 1. Primary: /users/search/ matching real app LX/0Sxn;->A01 params.
+            // Real app generates search_session_id + rank_token per search and reuses
+            // them in the follow request (LX/0GiT;->A01), so we do the same.
+            lastSearchSessionId = newUuid();
+            lastRankToken = newUuid();
+            lastQueryText = username;
             HttpResult sr = request(auth, "GET",
                     IG_API + "/users/search/?q=" + enc + "&count=20&search_surface=top_search_page&return_unconnected_private=true",
                     null);
@@ -794,6 +830,27 @@ public final class InstagramBridge {
 
     private static volatile String lastLookup = "";
     private static final boolean USE_NATIVE = false;
+    // v2 human-like session state: search -> open profile -> follow, like the real app
+    private static volatile String lastSearchSessionId = "";
+    private static volatile String lastRankToken = "";
+    private static volatile String lastQueryText = "";
+    private static volatile String pendingNavChain = "";
+
+    private static String newUuid() {
+        return java.util.UUID.randomUUID().toString();
+    }
+
+    // Real nav chain format from DEX (LX/03ct; navigation logger): modules joined by ->
+    private static String navChainSearchToProfile() {
+        return "XNavChainingStart->Instagram_Search_SearchFragment->Instagram_UserDetailFragment";
+    }
+
+    // Warm-up: real app fetches feed constantly in background; do one before acting
+    private static void warmUpFeed(AuthInfo auth) {
+        try {
+            request(auth, "GET", IG_API + "/feed/timeline/", null);
+        } catch (Throwable ignored) {}
+    }
 
     private static String radioType() {
         try {
@@ -849,6 +906,9 @@ public final class InstagramBridge {
         conn.setRequestProperty("X-IG-App-ID", capturedHeaders.getOrDefault("X-IG-App-ID", IG_APP_ID));
         conn.setRequestProperty("X-IG-Connection-Type", "WIFI");
         conn.setRequestProperty("Accept-Language", capturedHeaders.getOrDefault("Accept-Language", "en-US"));
+        if (!pendingNavChain.isEmpty()) {
+            conn.setRequestProperty("X-IG-Nav-Chain", pendingNavChain);
+        }
         for (Map.Entry<String, String> h : capturedHeaders.entrySet()) {
             String k = h.getKey();
             if ("Authorization".equalsIgnoreCase(k) || "User-Agent".equalsIgnoreCase(k)
