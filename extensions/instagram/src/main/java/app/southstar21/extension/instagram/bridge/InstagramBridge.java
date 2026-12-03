@@ -694,6 +694,15 @@ public final class InstagramBridge {
         String actionPath = wantLike
                 ? "/media/" + mediaId + "/like/"
                 : "/media/" + mediaId + "/unlike/";
+
+        // Human-like: feed warm-up before liking (real app always has feed traffic)
+        if (wantLike) warmUpFeed(auth);
+
+        // Real nav chain from DEX: feed like comes from MainFeed, reel like passes through Clips viewer
+        String navChain = isReel
+                ? "XNavChainingStart->Instagram_MainFeedFragment->Instagram_ClipsFragment"
+                : "XNavChainingStart->Instagram_MainFeedFragment";
+
         Map<String, String> form = new LinkedHashMap<>();
         form.put("d", "0");
         form.put("media_id", mediaId);
@@ -702,8 +711,17 @@ public final class InstagramBridge {
         form.put("module_name", module);
         form.put("container_module", module);
         form.put("radio_type", radioType());
+        if (wantLike) {
+            form.put("nav_chain", navChain);
+            pendingNavChain = navChain;
+        }
 
-        HttpResult res = request(auth, "POST", IG_API + actionPath, form);
+        HttpResult res;
+        try {
+            res = request(auth, "POST", IG_API + actionPath, form);
+        } finally {
+            pendingNavChain = "";
+        }
         JSONObject json = parseJson(res.body);
         String apiStatus = json != null ? json.optString("status", "") : "";
         if (res.code < 200 || res.code >= 300 || !"ok".equalsIgnoreCase(apiStatus)) {
