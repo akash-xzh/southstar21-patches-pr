@@ -290,6 +290,7 @@ public final class InstagramBridge {
                             .put("bridge", "instagram")
                             .put("android_user", androidUserId)
                             .put("port", boundPort)
+                            .put("transport", nativeVerified ? "native_tigon" : "httpurlconnection")
                             .put("my_uid", a != null ? a.myUid : "");
                 } else if ("/auth_check".equals(path)) {
                     respJson = handleAuthCheck();
@@ -847,7 +848,12 @@ public final class InstagramBridge {
     }
 
     private static volatile String lastLookup = "";
-    private static final boolean USE_NATIVE = false;
+    // v3: route all requests through Instagram's own Tigon/SyncHttpService stack so
+    // TLS (JA3), header ordering, and signing are byte-identical to the real app.
+    // USE_NATIVE is enabled only after a successful capture of the request machinery;
+    // until then we fall back to HttpURLConnection (marked in /ping).
+    private static volatile boolean nativeVerified = false;
+    private static final boolean USE_NATIVE = true;
     // v2 human-like session state: search -> open profile -> follow, like the real app
     private static volatile String lastSearchSessionId = "";
     private static volatile String lastRankToken = "";
@@ -901,17 +907,23 @@ public final class InstagramBridge {
 
     private static HttpResult request(AuthInfo auth, String method, String urlStr, Map<String, String> form)
             throws Exception {
-        // native SyncHttpService always returns an empty body on 456.x, and calling it first
-        // doubled every request (triggering IG rate limits), so it is off by default.
-        if (USE_NATIVE && syncSendMethod != null && syncReqClass != null && igReqClass != null
-                && capturedPolicy != null && headerClass != null) {
+        // v3: prefer the app's own Tigon/SyncHttpService transport (identical TLS/JA3,
+        // header order, and request signing). Fall back to HttpURLConnection only if
+        // the native machinery was never captured (e.g. app just installed, no traffic yet).
+        if (USE_NATIVE && nativeVerified && syncSendMethod != null && syncReqClass != null
+                && igReqClass != null && capturedPolicy != null && headerClass != null) {
             try {
                 HttpResult nr = nativeRequest(auth, method, urlStr, form);
                 if (nr != null && nr.body != null && !nr.body.isEmpty()) return nr;
             } catch (Throwable ex) {
-                Log.w(TAG, "native failed: " + ex.getMessage());
+                Log.w(TAG, "native failed, falling back: " + ex.getMessage());
             }
         }
+        return javaRequest(auth, method, urlStr, form);
+    }
+
+    private static HttpResult javaRequest(AuthInfo auth, String method, String urlStr, Map<String, String> form)
+            throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod(method);
         conn.setConnectTimeout(15000);
@@ -1105,6 +1117,13 @@ public final class InstagramBridge {
         HttpResult out = new HttpResult();
         out.code = statusCode > 0 ? statusCode : 200;
         out.body = bodyStr;
+        // v3: mark native transport verified only when a response actually carries a
+        // non-empty body — earlier versions saw empty bodies from SyncHttpService on
+        // 456.x, which is why it was disabled. If it works, TLS/JA3 is now identical
+        // to the real app for every bridge request.
+        if (out.body != null && !out.body.isEmpty()) {
+            nativeVerified = true;
+        }
         Log.i(TAG, "native " + method + " " + urlStr + " -> " + out.code
                 + " bodyObj=" + (respBody != null ? respBody.getClass().getName() : "null")
                 + " len=" + bodyStr.length()
