@@ -312,6 +312,8 @@ public final class InstagramBridge {
                     respJson = handleFollow(params);
                 } else if ("/like".equals(path)) {
                     respJson = handleLike(params);
+                } else if ("/lite_diag".equals(path)) {
+                    respJson = handleLiteDiag();
                 } else {
                     httpStatus = 404;
                     respJson = new JSONObject().put("ok", false).put("error", "unknown endpoint: " + path);
@@ -449,8 +451,149 @@ public final class InstagramBridge {
                 debugPrefs.add(f.getName());
             }
         }
+        // Fallback: scan dataDir/files (Instagram Lite stores session/prefs in files/PropertiesStore* or light_prefs)
+        try {
+            File filesDir = ctx.getFilesDir();
+            AuthInfo fromFiles = scanDirForAuth(filesDir, 0);
+            if (fromFiles != null) return fromFiles;
+        } catch (Throwable ignored) {}
         lastDebugPrefs = debugPrefs.toString();
         return null;
+    }
+
+    private static AuthInfo scanDirForAuth(File dir, int depth) {
+        if (dir == null || !dir.isDirectory() || depth > 2) return null;
+        File[] children = dir.listFiles();
+        if (children == null) return null;
+        for (File f : children) {
+            if (f.isDirectory()) {
+                AuthInfo sub = scanDirForAuth(f, depth + 1);
+                if (sub != null) return sub;
+            } else if (f.isFile() && f.length() > 16 && f.length() < 524288) {
+                try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+                    byte[] raw = new byte[(int) f.length()];
+                    int off = 0, n;
+                    while (off < raw.length && (n = fis.read(raw, off, raw.length - off)) > 0) off += n;
+                    String txt = new String(raw, 0, off, StandardCharsets.ISO_8859_1);
+                    int idx = txt.indexOf("IGT:2:");
+                    if (idx >= 0) {
+                        String tok = extractTokenAt(txt, idx);
+                        if (tok.length() > 25) {
+                            AuthInfo info = new AuthInfo();
+                            info.bearer = "Bearer " + tok;
+                            info.prefFile = "file:" + f.getName();
+                            info.myUid = extractUidFromIgt(info.bearer);
+                            return info;
+                        }
+                    }
+                    int sidx = txt.indexOf("sessionid=");
+                    if (sidx >= 0) {
+                        String ck = extractCookieLineAt(txt, sidx);
+                        if (ck.length() > 20) {
+                            AuthInfo info = new AuthInfo();
+                            info.bearer = "Cookie:" + ck;
+                            info.prefFile = "file:" + f.getName();
+                            info.myUid = extractCookieParam(ck, "ds_user_id");
+                            return info;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private static String extractTokenAt(String txt, int start) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = start; i < txt.length() && sb.length() < 1024; i++) {
+            char c = txt.charAt(i);
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                    || c == ':' || c == '+' || c == '/' || c == '=' || c == '-' || c == '_') {
+                sb.append(c);
+            } else {
+                break;
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String extractCookieLineAt(String txt, int start) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = start; i < txt.length() && sb.length() < 1024; i++) {
+            char c = txt.charAt(i);
+            if (c >= 32 && c < 127 && c != '"' && c != '\'' && c != '<' && c != '>') {
+                sb.append(c);
+            } else {
+                break;
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    private static JSONObject handleLiteDiag() throws Exception {
+        Context ctx = appContext;
+        JSONObject out = new JSONObject();
+        if (ctx == null) return out.put("ok", false).put("error", "no context");
+        out.put("ok", true);
+        out.put("dataDir", ctx.getApplicationInfo().dataDir);
+        File dataDir = new File(ctx.getApplicationInfo().dataDir);
+        JSONArray topDirs = new JSONArray();
+        File[] list = dataDir.listFiles();
+        if (list != null) {
+            for (File f : list) topDirs.put(f.getName() + (f.isDirectory() ? "/" : ":" + f.length()));
+        }
+        out.put("data_entries", topDirs);
+
+        JSONArray filesList = new JSONArray();
+        File[] fl = ctx.getFilesDir().listFiles();
+        if (fl != null) {
+            for (File f : fl) filesList.put(f.getName() + (f.isDirectory() ? "/" : ":" + f.length()));
+        }
+        out.put("files_entries", filesList);
+
+        JSONArray litePrefKeys = new JSONArray();
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences("com.instagram.lite", Context.MODE_PRIVATE);
+            for (Map.Entry<String, ?> e : sp.getAll().entrySet()) {
+                String v = String.valueOf(e.getValue());
+                litePrefKeys.put(e.getKey() + "=" + truncate(v, 40));
+            }
+        } catch (Throwable ignored) {}
+        out.put("lite_prefs", litePrefKeys);
+
+        JSONArray hits = new JSONArray();
+        scanDirDiag(ctx.getFilesDir(), 0, hits);
+        out.put("token_hits", hits);
+        return out;
+    }
+
+    private static void scanDirDiag(File dir, int depth, JSONArray hits) {
+        if (dir == null || !dir.isDirectory() || depth > 2 || hits.length() > 30) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File f : children) {
+            if (f.isDirectory()) {
+                scanDirDiag(f, depth + 1, hits);
+            } else if (f.isFile() && f.length() > 8 && f.length() < 524288) {
+                try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+                    byte[] raw = new byte[(int) f.length()];
+                    int off = 0, n;
+                    while (off < raw.length && (n = fis.read(raw, off, raw.length - off)) > 0) off += n;
+                    String txt = new String(raw, 0, off, StandardCharsets.ISO_8859_1);
+                    String low = txt.toLowerCase(java.util.Locale.US);
+                    String[] ks = {"igt:2:", "sessionid", "ds_user_id", "csrftoken", "x-mid", "c_user", "authorization", "ig_u_ds_user_id"};
+                    for (String k : ks) {
+                        int idx = low.indexOf(k);
+                        if (idx >= 0) {
+                            int s = Math.max(0, idx - 8);
+                            int e = Math.min(txt.length(), idx + 48);
+                            String snip = txt.substring(s, e).replaceAll("[^\\x20-\\x7E]", ".");
+                            hits.put(f.getName() + "[" + k + "]:" + snip);
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
     }
 
     private static String extractCookieParam(String cookie, String key) {
