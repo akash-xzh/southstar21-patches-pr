@@ -23,4 +23,20 @@ object Constants {
             )
         )
     )
+
+    val COMPATIBILITY_INSTAGRAM_LITE = Compatibility(
+        name = "Instagram Lite",
+        packageName = "com.instagram.lite",
+        apkFileType = ApkFileType.APKM,
+        appIconColor = 0xE1306C,
+        targets = listOf(
+            AppTarget(
+                version = "542.0.0.7.103"
+            ),
+            AppTarget(
+                version = null,
+                isExperimental = true
+            )
+        )
+    )
 }

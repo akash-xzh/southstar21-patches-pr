@@ -37,6 +37,8 @@ public final class InstagramBridge {
     private static final String TAG = "InstagramBridge";
     private static final int[] PORTS_MAIN = {48913, 48915, 48917, 48919};
     private static final int[] PORTS_CLONE = {48915, 48917, 48919, 48913};
+    private static final int[] PORTS_LITE_MAIN = {48918, 48920, 48922};
+    private static final int[] PORTS_LITE_CLONE = {48920, 48922, 48918};
     private static final String IG_API = "https://i.instagram.com/api/v1";
     private static final String IG_APP_ID = "567067343352427";
     private static final String SHORTCODE_ALPHABET =
@@ -230,11 +232,18 @@ public final class InstagramBridge {
         startServer();
     }
 
+    private static boolean isLiteApp() {
+        Context ctx = appContext;
+        return ctx != null && "com.instagram.lite".equals(ctx.getPackageName());
+    }
+
     private static void startServer() {
         androidUserId = android.os.Process.myUid() / 100000;
         if (!STARTED.compareAndSet(false, true)) return;
         Thread t = new Thread(() -> {
-            int[] candidates = androidUserId == 0 ? PORTS_MAIN : PORTS_CLONE;
+            int[] candidates = isLiteApp()
+                    ? (androidUserId == 0 ? PORTS_LITE_MAIN : PORTS_LITE_CLONE)
+                    : (androidUserId == 0 ? PORTS_MAIN : PORTS_CLONE);
             ServerSocket server = null;
             for (int p : candidates) {
                 try {
@@ -287,7 +296,8 @@ public final class InstagramBridge {
                     AuthInfo a = findAuth();
                     respJson = new JSONObject()
                             .put("ok", true)
-                            .put("bridge", "instagram")
+                            .put("bridge", isLiteApp() ? "instagram_lite" : "instagram")
+                            .put("package", appContext != null ? appContext.getPackageName() : "")
                             .put("android_user", androidUserId)
                             .put("port", boundPort)
                             .put("transport", nativeVerified ? "native_tigon" : "httpurlconnection")
@@ -406,11 +416,53 @@ public final class InstagramBridge {
                             }
                         } catch (Throwable ignored) {}
                     }
+                    // Fallback: raw sessionid cookie value in SharedPreferences (e.g. Instagram Lite)
+                    if (s.contains("sessionid=") && s.length() > 20) {
+                        AuthInfo info = new AuthInfo();
+                        info.bearer = "Cookie:" + s;
+                        info.prefFile = prefName + "#" + e.getKey();
+                        info.myUid = extractCookieParam(s, "ds_user_id");
+                        return info;
+                    }
                 }
             } catch (Throwable ignored) {}
         }
+        // Fallback: WebView CookieManager (Instagram Lite / Bloks WebView sessions)
+        try {
+            android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+            if (cm != null) {
+                String[] urls = {"https://i.instagram.com/", "https://www.instagram.com/", "https://instagram.com/"};
+                for (String u : urls) {
+                    String ck = cm.getCookie(u);
+                    if (ck != null && ck.contains("sessionid=")) {
+                        AuthInfo info = new AuthInfo();
+                        info.bearer = "Cookie:" + ck;
+                        info.prefFile = "cookie_manager:" + u;
+                        info.myUid = extractCookieParam(ck, "ds_user_id");
+                        return info;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (debugPrefs.isEmpty()) {
+            for (File f : files) {
+                debugPrefs.add(f.getName());
+            }
+        }
         lastDebugPrefs = debugPrefs.toString();
         return null;
+    }
+
+    private static String extractCookieParam(String cookie, String key) {
+        if (cookie == null) return "";
+        String prefix = key + "=";
+        for (String part : cookie.split(";")) {
+            String p = part.trim();
+            if (p.startsWith(prefix)) {
+                return p.substring(prefix.length()).trim();
+            }
+        }
+        return "";
     }
 
     private static volatile String lastDebugPrefs = "";
@@ -928,7 +980,14 @@ public final class InstagramBridge {
         conn.setRequestMethod(method);
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(15000);
-        conn.setRequestProperty("Authorization", auth.bearer);
+        if (auth.bearer != null && auth.bearer.startsWith("Cookie:")) {
+            String ck = auth.bearer.substring(7);
+            conn.setRequestProperty("Cookie", ck);
+            String csrf = extractCookieParam(ck, "csrftoken");
+            if (!csrf.isEmpty()) conn.setRequestProperty("X-CSRFToken", csrf);
+        } else {
+            conn.setRequestProperty("Authorization", auth.bearer);
+        }
         if (capturedMid != null && !capturedMid.isEmpty()) {
             conn.setRequestProperty("X-MID", capturedMid);
         }
