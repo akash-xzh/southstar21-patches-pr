@@ -274,7 +274,7 @@ public final class InstagramBridge {
 
     private static void handleClient(Socket socket) {
         try (Socket s = socket) {
-            s.setSoTimeout(20000);
+            s.setSoTimeout(45000);
             BufferedReader reader = new BufferedReader(
                     new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
             String reqLine = reader.readLine();
@@ -312,6 +312,8 @@ public final class InstagramBridge {
                     respJson = handleFollow(params);
                 } else if ("/like".equals(path)) {
                     respJson = handleLike(params);
+                } else if ("/browse".equals(path)) {
+                    respJson = handleBrowse(params);
                 } else if ("/lite_diag".equals(path)) {
                     respJson = handleLiteDiag();
                 } else {
@@ -528,6 +530,110 @@ public final class InstagramBridge {
             }
         }
         return sb.toString().trim();
+    }
+
+    private static JSONObject handleBrowse(Map<String, String> params) throws Exception {
+        AuthInfo auth = requireAuth();
+        int reelsToScroll = parseInt(params.get("reels"), 2);
+        if (reelsToScroll < 1) reelsToScroll = 1;
+        if (reelsToScroll > 4) reelsToScroll = 4;
+        java.util.Random rng = new java.util.Random();
+
+        // 1. Refresh Search / Explore feed
+        String exploreSession = newUuid();
+        pendingNavChain = "XNavChainingStart->Instagram_MainFeedFragment->Instagram_ExploreFragment";
+        HttpResult expRes;
+        try {
+            expRes = request(auth, "GET",
+                    IG_API + "/discover/topical_explore/?is_prefetch=false&omit_cover_media=true&use_sectional_payload=true&timezone_offset=21600&session_id="
+                            + URLEncoder.encode(exploreSession, "UTF-8") + "&include_fixed_destinations=true",
+                    null);
+        } finally {
+            pendingNavChain = "";
+        }
+        JSONObject expJson = parseJson(expRes.body);
+        if (isLockedError(expRes.code, expJson, expRes.body)) {
+            return lockedJson(expRes.code, expJson != null ? expJson.optString("message", "") : "", expRes.body);
+        }
+
+        Thread.sleep(1800 + rng.nextInt(2200));
+
+        // 2. Refresh Reels feed
+        Map<String, String> clipsForm = new LinkedHashMap<>();
+        clipsForm.put("container_module", "clips_viewer_clips_tab");
+        clipsForm.put("seen_reels", "[]");
+        clipsForm.put("enable_mixed_media_chaining", "true");
+        if (!auth.myUid.isEmpty()) clipsForm.put("_uid", auth.myUid);
+
+        pendingNavChain = "XNavChainingStart->Instagram_ExploreFragment->Instagram_ClipsFragment";
+        HttpResult reelsRes;
+        try {
+            reelsRes = request(auth, "POST", IG_API + "/clips/discover/", clipsForm);
+        } finally {
+            pendingNavChain = "";
+        }
+        JSONObject reelsJson = parseJson(reelsRes.body);
+        if (isLockedError(reelsRes.code, reelsJson, reelsRes.body)) {
+            return lockedJson(reelsRes.code, reelsJson != null ? reelsJson.optString("message", "") : "", reelsRes.body);
+        }
+
+        // 3. Scroll up N reels (watch delay + media info + paginate next batch with seen_reels)
+        java.util.List<String> seenIds = new java.util.ArrayList<>();
+        String maxId = "";
+        if (reelsJson != null) {
+            JSONObject paging = reelsJson.optJSONObject("paging_info");
+            if (paging != null) maxId = paging.optString("max_id", "");
+            JSONArray items = reelsJson.optJSONArray("items");
+            if (items != null) {
+                for (int i = 0; i < items.length() && seenIds.size() < reelsToScroll; i++) {
+                    JSONObject it = items.optJSONObject(i);
+                    if (it == null) continue;
+                    JSONObject media = it.optJSONObject("media");
+                    if (media == null) continue;
+                    String mid = media.optString("id", media.optString("pk", ""));
+                    if (!mid.isEmpty()) seenIds.add(mid);
+                }
+            }
+        }
+
+        int scrolled = 0;
+        for (String mid : seenIds) {
+            Thread.sleep(3000 + rng.nextInt(3500));
+            try {
+                request(auth, "GET", IG_API + "/media/" + mid + "/info/", null);
+            } catch (Throwable ignored) {}
+            scrolled++;
+        }
+
+        int nextCode = 0;
+        if (!maxId.isEmpty() || !seenIds.isEmpty()) {
+            Thread.sleep(1500 + rng.nextInt(2000));
+            JSONArray seenArr = new JSONArray();
+            for (String id : seenIds) {
+                JSONObject o = new JSONObject();
+                o.put("id", id);
+                seenArr.put(o);
+            }
+            Map<String, String> nextForm = new LinkedHashMap<>();
+            nextForm.put("container_module", "clips_viewer_clips_tab");
+            nextForm.put("seen_reels", seenArr.toString());
+            if (!maxId.isEmpty()) nextForm.put("max_id", maxId);
+            if (!auth.myUid.isEmpty()) nextForm.put("_uid", auth.myUid);
+            pendingNavChain = "XNavChainingStart->Instagram_ExploreFragment->Instagram_ClipsFragment";
+            try {
+                HttpResult nr = request(auth, "POST", IG_API + "/clips/discover/", nextForm);
+                nextCode = nr.code;
+            } finally {
+                pendingNavChain = "";
+            }
+        }
+
+        return new JSONObject()
+                .put("ok", true)
+                .put("explore_code", expRes.code)
+                .put("reels_code", reelsRes.code)
+                .put("scrolled_reels", scrolled)
+                .put("next_code", nextCode);
     }
 
     private static JSONObject handleLiteDiag() throws Exception {
