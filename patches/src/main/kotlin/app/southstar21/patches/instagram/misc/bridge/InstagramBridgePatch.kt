@@ -32,6 +32,7 @@ val instagramBridgePatch = bytecodePatch(
 ) {
     compatibleWith(COMPATIBILITY_INSTAGRAM)
     dependsOn(sharedExtensionPatch)
+    dependsOn(instagramBridgeKeepAlivePatch)
 
     execute {
         val syncMethod = SyncHttpServiceFingerprint.method

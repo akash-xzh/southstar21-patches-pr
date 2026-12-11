@@ -21,11 +21,12 @@ val instagramLiteBridgePatch = bytecodePatch(
 ) {
     compatibleWith(COMPATIBILITY_INSTAGRAM_LITE)
     extendWith("extensions/instagram.mpe")
+    dependsOn(instagramLiteBridgeKeepAlivePatch)
 
     execute {
         LiteAppOnCreateFingerprint.method.addInstruction(
             0,
-            "invoke-static { p0 }, $LITE_BRIDGE_CLASS->install(Landroid/content/Context;)V",
+            "invoke-static { p0 }, $LITE_BRIDGE_CLASS->installAndKeepAlive(Landroid/content/Context;)V",
         )
     }
 }

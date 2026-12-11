@@ -218,11 +218,11 @@ public final class InstagramBridge {
         }
     }
 
+    /** Starts the bridge from an activity and asks for the foreground service that keeps it alive. */
     public static void install(Activity activity) {
-        if (activity != null && appContext == null) {
-            appContext = activity.getApplicationContext();
-        }
-        startServer();
+        if (activity == null) return;
+        install((Context) activity);
+        BridgeService.start(activity.getApplicationContext());
     }
 
     public static void install(Context context) {
@@ -230,6 +230,13 @@ public final class InstagramBridge {
             appContext = context.getApplicationContext();
         }
         startServer();
+    }
+
+    /** Starts the bridge and the keep-alive service from a plain context (Instagram Lite's hook). */
+    public static void installAndKeepAlive(Context context) {
+        if (context == null) return;
+        install(context);
+        BridgeService.start(context.getApplicationContext());
     }
 
     private static boolean isLiteApp() {
