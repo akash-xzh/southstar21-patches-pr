@@ -17,9 +17,17 @@ import android.os.IBinder;
  */
 public final class BridgeService extends Service {
     private static final String CHANNEL_ID = "pr_bridge";
-    private static final int NOTIFICATION_ID = 48913;
     private static final String ACTION_STOP = "app.southstar21.extension.instagram.bridge.STOP";
     private static volatile BridgeService activeInstance;
+
+    private static int notificationId() {
+        int userId = android.os.Process.myUid() / 100000;
+        return 48913 + userId;
+    }
+
+    public static boolean isRunning() {
+        return activeInstance != null;
+    }
 
     /** Starts the service, or the bridge alone when the platform refuses the service. */
     public static void start(Context context) {
@@ -44,7 +52,7 @@ public final class BridgeService extends Service {
         try {
             NotificationManager manager = (NotificationManager) svc.getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager != null) {
-                manager.notify(NOTIFICATION_ID, svc.buildNotification(username));
+                manager.notify(notificationId(), svc.buildNotification(username));
             }
         } catch (Throwable ignored) {}
     }
@@ -107,10 +115,11 @@ public final class BridgeService extends Service {
     }
 
     private void startForegroundCompat(Notification notification) {
+        int id = notificationId();
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         } else {
-            startForeground(NOTIFICATION_ID, notification);
+            startForeground(id, notification);
         }
     }
 
@@ -136,10 +145,12 @@ public final class BridgeService extends Service {
         PendingIntent stopPi = PendingIntent.getService(this, 1, stopIntent, piFlags);
 
         boolean isLite = "com.instagram.lite".equals(getPackageName());
-        String appTag = isLite ? "IG Lite" : "Instagram";
+        int userId = android.os.Process.myUid() / 100000;
+        String profileTag = userId == 0 ? "Main" : (userId == 999 ? "Clone" : "Work");
+        String appTag = (isLite ? "IG Lite" : "Instagram") + " · " + profileTag;
         String title = (username != null && !username.isEmpty())
                 ? ("@" + username + " (" + appTag + ")")
-                : (appTag + " bridge running");
+                : (appTag + " bridge");
         String text = "Listening on :" + InstagramBridge.getBoundPort();
 
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O

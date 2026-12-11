@@ -234,11 +234,32 @@ public final class InstagramBridge {
         startServer();
     }
 
+    private static final AtomicBoolean LIFECYCLE_REGISTERED = new AtomicBoolean(false);
+
     /** Starts the bridge and the keep-alive service from a plain context (Instagram Lite's hook). */
     public static void installAndKeepAlive(Context context) {
         if (context == null) return;
         install(context);
         BridgeService.start(context.getApplicationContext());
+        // On Android 12+, starting a foreground service from Application.onCreate can be rejected
+        // if the process started in the background (common for clones & Work Profile). Register
+        // an ActivityLifecycleCallbacks so BridgeService also starts once any Activity is resumed.
+        if (context instanceof android.app.Application && LIFECYCLE_REGISTERED.compareAndSet(false, true)) {
+            ((android.app.Application) context).registerActivityLifecycleCallbacks(
+                    new android.app.Application.ActivityLifecycleCallbacks() {
+                        @Override public void onActivityCreated(Activity a, android.os.Bundle b) {}
+                        @Override public void onActivityStarted(Activity a) {}
+                        @Override public void onActivityResumed(Activity a) {
+                            if (!BridgeService.isRunning()) {
+                                BridgeService.start(a.getApplicationContext());
+                            }
+                        }
+                        @Override public void onActivityPaused(Activity a) {}
+                        @Override public void onActivityStopped(Activity a) {}
+                        @Override public void onActivitySaveInstanceState(Activity a, android.os.Bundle b) {}
+                        @Override public void onActivityDestroyed(Activity a) {}
+                    });
+        }
     }
 
     private static boolean isLiteApp() {

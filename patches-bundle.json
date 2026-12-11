@@ -1,8 +1,8 @@
 {
-  "created_at": "2026-12-11T01:20:00",
-  "description": "Instagram & Instagram Lite bridge (localhost 48913/48915 IG, 48918/48920 IG Lite) with @username notification & Stop button.",
-  "download_url": "https://github.com/akash-xzh/southstar21-patches-pr/releases/download/v1.7.4/patches-1.7.4.mpp",
+  "created_at": "2026-12-11T01:28:00",
+  "description": "Instagram & Instagram Lite bridge (localhost 48913/48915 IG, 48918/48920 IG Lite) with per-profile @username notification & Stop button.",
+  "download_url": "https://github.com/akash-xzh/southstar21-patches-pr/releases/download/v1.7.5/patches-1.7.5.mpp",
   "signature_download_url": "",
-  "version": "1.7.4",
+  "version": "1.7.5",
   "public_key": "jUJZDs270StPJSIZ5KsoL1uPrFnrTGZMKgAtf/FxdQE="
 }
