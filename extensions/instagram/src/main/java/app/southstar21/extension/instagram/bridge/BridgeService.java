@@ -3,6 +3,7 @@ package app.southstar21.extension.instagram.bridge;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -11,17 +12,14 @@ import android.os.Build;
 import android.os.IBinder;
 
 /**
- * Keeps the bridge process alive after the app leaves the foreground.
- *
- * <p>ColorOS caps how many apps can be "locked" in recents, and that cap is what used to decide
- * whether the bridge survived. A foreground service is not subject to it: the process stays
- * resident with a low-importance ongoing notification, so the localhost bridge answers while the
- * app is backgrounded or the screen is off. The service only starts the bridge; it holds no state
- * of its own.
+ * Keeps the bridge process alive after the app leaves the foreground, showing the signed-in
+ * Instagram account handle and a Stop action button on the ongoing notification.
  */
 public final class BridgeService extends Service {
     private static final String CHANNEL_ID = "pr_bridge";
     private static final int NOTIFICATION_ID = 48913;
+    private static final String ACTION_STOP = "app.southstar21.extension.instagram.bridge.STOP";
+    private static volatile BridgeService activeInstance;
 
     /** Starts the service, or the bridge alone when the platform refuses the service. */
     public static void start(Context context) {
@@ -39,24 +37,73 @@ public final class BridgeService extends Service {
         }
     }
 
+    /** Updates the running notification with the resolved Instagram username. */
+    public static void updateNotification(String username) {
+        BridgeService svc = activeInstance;
+        if (svc == null) return;
+        try {
+            NotificationManager manager = (NotificationManager) svc.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                manager.notify(NOTIFICATION_ID, svc.buildNotification(username));
+            }
+        } catch (Throwable ignored) {}
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
+        activeInstance = this;
         try {
-            startForegroundCompat(buildNotification());
+            startForegroundCompat(buildNotification(InstagramBridge.getCachedUsername()));
         } catch (Throwable ignored) {}
         InstagramBridge.install(getApplicationContext());
+        resolveUsernameAsync();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            InstagramBridge.stopServer();
+            activeInstance = null;
+            try {
+                stopForeground(true);
+            } catch (Throwable ignored) {}
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        activeInstance = this;
         InstagramBridge.install(getApplicationContext());
+        updateNotification(InstagramBridge.getCachedUsername());
+        resolveUsernameAsync();
         return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        if (activeInstance == this) activeInstance = null;
+        super.onDestroy();
     }
 
     @Override
     public IBinder onBind(Intent intent) {
         return null;
+    }
+
+    private void resolveUsernameAsync() {
+        Thread t = new Thread(() -> {
+            try {
+                // Short delay so the bridge binds its port and captures auth headers
+                Thread.sleep(1500);
+                String u = InstagramBridge.resolveUsernameForNotification();
+                if (u == null || u.isEmpty()) {
+                    Thread.sleep(4000);
+                    u = InstagramBridge.resolveUsernameForNotification();
+                }
+                updateNotification(u);
+            } catch (Throwable ignored) {}
+        }, "ig-bridge-notif");
+        t.setDaemon(true);
+        t.start();
     }
 
     private void startForegroundCompat(Notification notification) {
@@ -67,7 +114,7 @@ public final class BridgeService extends Service {
         }
     }
 
-    private Notification buildNotification() {
+    private Notification buildNotification(String username) {
         NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager != null) {
             NotificationChannel channel = new NotificationChannel(
@@ -80,16 +127,32 @@ public final class BridgeService extends Service {
         int icon = getApplicationInfo().icon;
         if (icon == 0) icon = android.R.drawable.stat_notify_sync;
 
+        Intent stopIntent = new Intent(this, BridgeService.class);
+        stopIntent.setAction(ACTION_STOP);
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            piFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent stopPi = PendingIntent.getService(this, 1, stopIntent, piFlags);
+
+        boolean isLite = "com.instagram.lite".equals(getPackageName());
+        String appTag = isLite ? "IG Lite" : "Instagram";
+        String title = (username != null && !username.isEmpty())
+                ? ("@" + username + " (" + appTag + ")")
+                : (appTag + " bridge running");
+        String text = "Listening on :" + InstagramBridge.getBoundPort();
+
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
         return builder
                 .setSmallIcon(icon)
-                .setContentTitle("Bridge running")
-                .setContentText("Local bridge is listening")
+                .setContentTitle(title)
+                .setContentText(text)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setPriority(Notification.PRIORITY_LOW)
+                .addAction(0, "Stop", stopPi)
                 .build();
     }
 }

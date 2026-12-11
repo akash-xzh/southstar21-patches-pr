@@ -48,6 +48,8 @@ public final class InstagramBridge {
     private static final ExecutorService EXEC = Executors.newCachedThreadPool();
     private static volatile int boundPort = 48913;
     private static volatile int androidUserId = 0;
+    private static volatile ServerSocket activeServer;
+    private static volatile String cachedUsername = "";
     private static volatile Context appContext;
     private static volatile String capturedBearer;
     private static volatile String capturedMid;
@@ -244,6 +246,38 @@ public final class InstagramBridge {
         return ctx != null && "com.instagram.lite".equals(ctx.getPackageName());
     }
 
+    public static int getBoundPort() {
+        return boundPort;
+    }
+
+    public static String getCachedUsername() {
+        return cachedUsername;
+    }
+
+    public static String resolveUsernameForNotification() {
+        if (cachedUsername != null && !cachedUsername.isEmpty()) return cachedUsername;
+        try {
+            JSONObject sc = handleSelfCheck();
+            if (sc != null && sc.optBoolean("ok", false)) {
+                String u = sc.optString("username", "").trim();
+                if (!u.isEmpty()) {
+                    cachedUsername = u;
+                    return u;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return cachedUsername;
+    }
+
+    public static void stopServer() {
+        STARTED.set(false);
+        ServerSocket s = activeServer;
+        activeServer = null;
+        if (s != null) {
+            try { s.close(); } catch (Throwable ignored) {}
+        }
+    }
+
     private static void startServer() {
         androidUserId = android.os.Process.myUid() / 100000;
         if (!STARTED.compareAndSet(false, true)) return;
@@ -264,15 +298,20 @@ public final class InstagramBridge {
                 Log.e(TAG, "No free port available");
                 return;
             }
+            activeServer = server;
             try (ServerSocket s = server) {
                 Log.i(TAG, "Listening on 127.0.0.1:" + boundPort + " (user=" + androidUserId + ")");
-                while (true) {
+                while (STARTED.get()) {
                     Socket client = s.accept();
                     EXEC.submit(() -> handleClient(client));
                 }
             } catch (Throwable ex) {
+                if (STARTED.get()) {
+                    Log.e(TAG, "Server failed", ex);
+                }
+            } finally {
+                activeServer = null;
                 STARTED.set(false);
-                Log.e(TAG, "Server failed", ex);
             }
         }, "ig-bridge-http");
         t.setDaemon(true);
@@ -827,11 +866,16 @@ public final class InstagramBridge {
         JSONObject j = parseJson(r.body);
         if (r.code >= 200 && r.code < 300 && j != null && "ok".equalsIgnoreCase(j.optString("status"))) {
             JSONObject u = j.optJSONObject("user");
+            String uname = u != null ? u.optString("username", "") : "";
+            if (!uname.isEmpty()) {
+                cachedUsername = uname;
+                BridgeService.updateNotification(uname);
+            }
             return new JSONObject()
                     .put("ok", true)
                     .put("locked", false)
                     .put("my_uid", auth.myUid)
-                    .put("username", u != null ? u.optString("username", "") : "");
+                    .put("username", uname);
         }
         boolean locked = isLockedError(r.code, j, r.body);
         String msg = j != null ? j.optString("message", "") : "";
