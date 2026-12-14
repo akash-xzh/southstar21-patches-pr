@@ -925,7 +925,7 @@ public final class InstagramBridge {
                     .put("lookup", rle.raw);
         }
         if (user == null) {
-            return new JSONObject().put("ok", false).put("error", "user not found").put("lookup", lastLookup);
+            return new JSONObject().put("ok", false).put("http_code", 404).put("error", "user not found").put("lookup", lastLookup);
         }
         String pk = user.optString("pk", user.optString("id", ""));
         if (pk.isEmpty() && user.has("pk_id")) pk = user.optString("pk_id", "");
@@ -972,13 +972,13 @@ public final class InstagramBridge {
                 ? "/friendships/create/" + uid + "/"
                 : "/friendships/destroy/" + uid + "/";
 
-        if (wantFollow && !username.isEmpty()) {
-            // Human-like flow: feed warm-up -> open profile (usernameinfo) -> follow.
-            // Real app always has background feed traffic; a follow with zero browsing
-            // history is the strongest bot signal, so warm up first.
+        if (wantFollow) {
+            // Human-like flow: feed warm-up -> open profile by numeric uid (/users/{uid}/info/) -> follow.
+            // Using /users/{uid}/info/ avoids hammering the heavily rate-limited /usernameinfo/ endpoint
+            // especially when the runner supplies a cached pk across multiple accounts.
             warmUpFeed(auth);
             try {
-                request(auth, "GET", IG_API + "/users/" + URLEncoder.encode(username, "UTF-8") + "/usernameinfo/", null);
+                request(auth, "GET", IG_API + "/users/" + uid + "/info/", null);
             } catch (Throwable ignored) {}
         }
 
@@ -1189,30 +1189,21 @@ public final class InstagramBridge {
             if (sr.code == 429) saw429 = true;
             lastLookup = "search " + sr.code + " " + truncate(sr.body, 180);
 
-            // 2. Fallback: /users/{username}/usernameinfo/
+            // 2. Fallback: authenticated in-app /users/{username}/usernameinfo/
+            // (Do NOT call /users/web_profile_info/ - Instagram always returns 429 on mobile UA,
+            // turning dead/404 accounts into false rate-limit cooldowns.)
             HttpResult r = request(auth, "GET", IG_API + "/users/" + enc + "/usernameinfo/", null);
             JSONObject j = parseJson(r.body);
             if (isLockedError(r.code, j, r.body)) {
                 throw new AccountLockedException(r.code, j != null ? j.optString("message", "") : "", r.body);
             }
             if (j != null && j.has("user")) return j.optJSONObject("user");
+            if (r.code == 404) {
+                lastLookup = "user 404 " + truncate(r.body, 180);
+                return null;
+            }
             if (r.code == 429) saw429 = true;
             lastLookup = "user " + r.code + " " + truncate(r.body, 180);
-
-            // 3. Fallback: /users/web_profile_info/?username=
-            HttpResult wr = request(auth, "GET", IG_API + "/users/web_profile_info/?username=" + enc, null);
-            JSONObject wj = parseJson(wr.body);
-            if (isLockedError(wr.code, wj, wr.body)) {
-                throw new AccountLockedException(wr.code, wj != null ? wj.optString("message", "") : "", wr.body);
-            }
-            if (wj != null && wj.has("data")) {
-                JSONObject data = wj.optJSONObject("data");
-                if (data != null && data.has("user") && !data.isNull("user")) {
-                    return data.optJSONObject("user");
-                }
-            }
-            if (wr.code == 429) saw429 = true;
-            lastLookup = "web " + wr.code + " " + truncate(wr.body, 180);
         }
         if (saw429) {
             throw new RateLimitedException(429, lastLookup);
