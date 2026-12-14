@@ -381,6 +381,8 @@ public final class InstagramBridge {
                     respJson = handleLike(params);
                 } else if ("/browse".equals(path)) {
                     respJson = handleBrowse(params);
+                } else if ("/following".equals(path)) {
+                    respJson = handleFollowing(params);
                 } else if ("/lite_diag".equals(path)) {
                     respJson = handleLiteDiag();
                 } else {
@@ -1048,7 +1050,9 @@ public final class InstagramBridge {
         form.put("user_id", uid);
         if (!auth.myUid.isEmpty()) form.put("_uid", auth.myUid);
         form.put("radio_type", radioType());
-        form.put("container_module", "profile");
+        String containerModule = params.getOrDefault("container_module", "").trim();
+        if (containerModule.isEmpty()) containerModule = "profile";
+        form.put("container_module", containerModule);
         if (wantFollow) {
             form.put("include_follow_friction_check", "1");
             // Full telemetry params copied from real app follow builder LX/0GiT;->A01
@@ -1064,6 +1068,8 @@ public final class InstagramBridge {
             form.put("is_suggested_user", "false");
             form.put("keep_notification_subscription", "false");
             pendingNavChain = navChainSearchToProfile();
+        } else if ("following".equals(containerModule)) {
+            pendingNavChain = "XNavChainingStart->Instagram_ProfileFragment->Instagram_FollowListFragment";
         }
 
         HttpResult res;
@@ -1099,6 +1105,84 @@ public final class InstagramBridge {
                 .put("following", following)
                 .put("pk", uid)
                 .put("status", apiStatus);
+    }
+
+    private static JSONObject handleFollowing(Map<String, String> params) throws Exception {
+        AuthInfo auth = requireAuth();
+        String uid = params.getOrDefault("uid", "").trim();
+        if (uid.isEmpty()) uid = auth.myUid != null ? auth.myUid.trim() : "";
+        if (uid.isEmpty()) {
+            return new JSONObject().put("ok", false).put("error", "missing my_uid");
+        }
+        String order = params.getOrDefault("order", "date_followed_earliest").trim();
+        if (order.isEmpty()) order = "date_followed_earliest";
+        int count = parseInt(params.get("count"), 50);
+        if (count < 1) count = 1;
+        if (count > 100) count = 100;
+        String maxId = params.getOrDefault("max_id", "").trim();
+
+        StringBuilder url = new StringBuilder(IG_API)
+                .append("/friendships/").append(uid).append("/following/")
+                .append("?count=").append(count)
+                .append("&search_surface=follow_list_page")
+                .append("&query=")
+                .append("&enable_groups=true");
+        if (!"default".equalsIgnoreCase(order)) {
+            url.append("&order=").append(URLEncoder.encode(order, "UTF-8"));
+        }
+        if (!maxId.isEmpty()) {
+            url.append("&max_id=").append(URLEncoder.encode(maxId, "UTF-8"));
+        }
+
+        HttpResult res;
+        pendingNavChain = "XNavChainingStart->Instagram_ProfileFragment->Instagram_FollowListFragment";
+        try {
+            res = request(auth, "GET", url.toString(), null);
+        } finally {
+            pendingNavChain = "";
+        }
+        JSONObject j = parseJson(res.body);
+        if (res.code < 200 || res.code >= 300 || j == null || !"ok".equalsIgnoreCase(j.optString("status"))) {
+            if (isLockedError(res.code, j, res.body)) {
+                return lockedJson(res.code, j != null ? j.optString("message", "") : "", res.body);
+            }
+            return new JSONObject()
+                    .put("ok", false)
+                    .put("http_code", res.code)
+                    .put("rate_limited", res.code == 429)
+                    .put("error", j != null && !j.optString("message", "").isEmpty()
+                            ? j.optString("message", "") : ("http_" + res.code))
+                    .put("raw", truncate(res.body, 300));
+        }
+
+        JSONArray rawUsers = j.optJSONArray("users");
+        JSONArray users = new JSONArray();
+        if (rawUsers != null) {
+            for (int i = 0; i < rawUsers.length(); i++) {
+                JSONObject u = rawUsers.optJSONObject(i);
+                if (u == null) continue;
+                String pk = u.optString("pk", u.optString("id", ""));
+                if (pk.isEmpty() && u.has("pk_id")) pk = u.optString("pk_id", "");
+                if (pk.isEmpty()) continue;
+                users.put(new JSONObject()
+                        .put("pk", pk)
+                        .put("username", u.optString("username", ""))
+                        .put("full_name", u.optString("full_name", ""))
+                        .put("is_private", u.optBoolean("is_private", false))
+                        .put("is_verified", u.optBoolean("is_verified", false)));
+            }
+        }
+        String nextMaxId = j.optString("next_max_id", "");
+        if ("null".equals(nextMaxId)) nextMaxId = "";
+        return new JSONObject()
+                .put("ok", true)
+                .put("my_uid", uid)
+                .put("order", order)
+                .put("count", users.length())
+                .put("next_max_id", nextMaxId)
+                .put("has_more", !nextMaxId.isEmpty() || j.optBoolean("has_more", false))
+                .put("big_list", j.optBoolean("big_list", false))
+                .put("users", users);
     }
 
     private static JSONObject handleLike(Map<String, String> params) throws Exception {
