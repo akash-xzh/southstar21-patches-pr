@@ -548,6 +548,7 @@ public final class InstagramBridge {
                     if (idx >= 0) {
                         String tok = extractTokenAt(txt, idx);
                         if (tok.length() > 25) {
+                            extractLiteHeaders(txt);
                             AuthInfo info = new AuthInfo();
                             info.bearer = "Bearer " + tok;
                             info.prefFile = "file:" + f.getName();
@@ -570,6 +571,43 @@ public final class InstagramBridge {
             }
         }
         return null;
+    }
+
+    private static void extractLiteHeaders(String txt) {
+        if (txt == null || txt.isEmpty()) return;
+        try {
+            // PropertiesStore_v02 stores JSON objects like {"is_secure":"true","value":"...","name":"x-mid"}
+            String[][] targets = {
+                {"x-mid", "X-MID"},
+                {"x-ig-www-claim", "X-IG-WWW-Claim"},
+                {"ig-u-rur", "IG-U-RUR"},
+                {"ig-u-shbid", "IG-U-SHBID"},
+                {"ig-u-shbts", "IG-U-SHBTS"}
+            };
+            String low = txt.toLowerCase(java.util.Locale.US);
+            for (String[] pair : targets) {
+                String needle = "\"name\":\"" + pair[0] + "\"";
+                int pos = low.indexOf(needle);
+                if (pos < 0) continue;
+                // Look in a window around the matched name for "value":"..."
+                int winStart = Math.max(0, pos - 220);
+                int winEnd = Math.min(txt.length(), pos + 220);
+                String win = txt.substring(winStart, winEnd);
+                int vIdx = win.indexOf("\"value\":\"");
+                if (vIdx < 0) continue;
+                int vStart = vIdx + 9;
+                int vEnd = win.indexOf('"', vStart);
+                if (vEnd > vStart && vEnd - vStart < 256) {
+                    String val = win.substring(vStart, vEnd).trim();
+                    if (!val.isEmpty()) {
+                        if ("X-MID".equals(pair[1])) {
+                            capturedMid = val;
+                        }
+                        capturedHeaders.put(pair[1], val);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     private static String extractTokenAt(String txt, int start) {
@@ -651,14 +689,38 @@ public final class InstagramBridge {
             JSONObject paging = reelsJson.optJSONObject("paging_info");
             if (paging != null) maxId = paging.optString("max_id", "");
             JSONArray items = reelsJson.optJSONArray("items");
+            if (items == null) items = reelsJson.optJSONArray("clips_items");
             if (items != null) {
                 for (int i = 0; i < items.length() && seenIds.size() < reelsToScroll; i++) {
                     JSONObject it = items.optJSONObject(i);
                     if (it == null) continue;
                     JSONObject media = it.optJSONObject("media");
-                    if (media == null) continue;
+                    if (media == null) media = it.optJSONObject("media_or_ad");
+                    if (media == null) media = it;
                     String mid = media.optString("id", media.optString("pk", ""));
+                    if (mid.isEmpty() && media.has("pk_id")) mid = media.optString("pk_id", "");
                     if (!mid.isEmpty()) seenIds.add(mid);
+                }
+            }
+        }
+        // Fallback: extract media IDs from Explore sectional_items if clips_items was empty
+        if (seenIds.isEmpty() && expJson != null) {
+            JSONArray sections = expJson.optJSONArray("sectional_items");
+            if (sections != null) {
+                for (int i = 0; i < sections.length() && seenIds.size() < reelsToScroll; i++) {
+                    JSONObject sec = sections.optJSONObject(i);
+                    if (sec == null) continue;
+                    JSONObject lc = sec.optJSONObject("layout_content");
+                    if (lc == null) continue;
+                    JSONArray medias = lc.optJSONArray("medias");
+                    if (medias == null) continue;
+                    for (int j = 0; j < medias.length() && seenIds.size() < reelsToScroll; j++) {
+                        JSONObject mWrap = medias.optJSONObject(j);
+                        JSONObject m = mWrap != null ? mWrap.optJSONObject("media") : null;
+                        if (m == null) continue;
+                        String mid = m.optString("id", m.optString("pk", ""));
+                        if (!mid.isEmpty()) seenIds.add(mid);
+                    }
                 }
             }
         }
