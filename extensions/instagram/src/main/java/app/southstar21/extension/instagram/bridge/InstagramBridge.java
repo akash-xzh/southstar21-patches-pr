@@ -37,8 +37,18 @@ public final class InstagramBridge {
     private static final String TAG = "InstagramBridge";
     private static final int[] PORTS_MAIN = {48913, 48915, 48917, 48919};
     private static final int[] PORTS_CLONE = {48915, 48917, 48919, 48913};
-    private static final int[] PORTS_LITE_MAIN = {48918, 48920, 48922};
-    private static final int[] PORTS_LITE_CLONE = {48920, 48922, 48918};
+    private static final int[] PORTS_LITE_MAIN = {
+            48918, 48920, 48922, 48924, 48926, 48928,
+            48930, 48932, 48934, 48936, 48938, 48940,
+            48942, 48944, 48946, 48948, 48950, 48952,
+            48954, 48956, 48958, 48960, 48962, 48964
+    };
+    private static final int[] PORTS_LITE_CLONE = {
+            48920, 48922, 48924, 48926, 48928, 48930,
+            48932, 48934, 48936, 48938, 48940, 48942,
+            48944, 48946, 48948, 48950, 48952, 48954,
+            48956, 48958, 48960, 48962, 48964, 48918
+    };
     private static final String IG_API = "https://i.instagram.com/api/v1";
     private static final String IG_APP_ID = "567067343352427";
     private static final String SHORTCODE_ALPHABET =
@@ -262,9 +272,23 @@ public final class InstagramBridge {
         }
     }
 
+    public static boolean isLiteBridgeApp(Context ctx) {
+        if (ctx == null) return false;
+        String pkg = ctx.getPackageName();
+        if ("com.instagram.lite".equals(pkg) || (pkg != null && pkg.startsWith("com.instagram.lite."))) {
+            return true;
+        }
+        if ("com.instagram.android".equals(pkg)) return false;
+        try {
+            Class.forName("com.facebook.lite.ClientApplicationSplittedShell", false, ctx.getClassLoader());
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static boolean isLiteApp() {
-        Context ctx = appContext;
-        return ctx != null && "com.instagram.lite".equals(ctx.getPackageName());
+        return isLiteBridgeApp(appContext);
     }
 
     public static int getBoundPort() {

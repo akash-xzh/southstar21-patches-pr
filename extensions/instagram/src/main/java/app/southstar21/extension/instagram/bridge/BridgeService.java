@@ -144,10 +144,17 @@ public final class BridgeService extends Service {
         }
         PendingIntent stopPi = PendingIntent.getService(this, 1, stopIntent, piFlags);
 
-        boolean isLite = "com.instagram.lite".equals(getPackageName());
+        String pkg = getPackageName();
+        boolean isLite = InstagramBridge.isLiteBridgeApp(this);
+        String cloneSuffix = "";
+        if (pkg != null && pkg.startsWith("com.instagram.lite.")) {
+            cloneSuffix = " " + pkg.substring("com.instagram.lite.".length());
+        } else if (pkg != null && pkg.startsWith("com.instagram.android.")) {
+            cloneSuffix = " " + pkg.substring("com.instagram.android.".length());
+        }
         int userId = android.os.Process.myUid() / 100000;
         String profileTag = userId == 0 ? "Main" : (userId == 999 ? "Clone" : "Work");
-        String appTag = (isLite ? "IG Lite" : "Instagram") + " · " + profileTag;
+        String appTag = (isLite ? ("IG Lite" + cloneSuffix) : ("Instagram" + cloneSuffix)) + " · " + profileTag;
         String title = (username != null && !username.isEmpty())
                 ? ("@" + username + " (" + appTag + ")")
                 : (appTag + " bridge");
