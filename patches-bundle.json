@@ -1,8 +1,8 @@
 {
-  "created_at": "2026-12-15T15:40:00",
-  "description": "Instagram & Instagram Lite bridge (adds Change package name patch, wide Lite port pool 48918-48964, renamed-clone support, /following endpoint).",
-  "download_url": "https://github.com/akash-xzh/southstar21-patches-pr/releases/download/v1.7.9/patches-1.7.9.mpp",
+  "created_at": "2026-12-16T18:42:00",
+  "description": "Instagram & Instagram Lite bridge (fixes IG Lite PropertiesStore_v02 X-MID/claim extraction, attaches X-IG-Device-ID & X-IG-Family-Device-ID, wide Lite ports, Change package name patch).",
+  "download_url": "https://github.com/akash-xzh/southstar21-patches-pr/releases/download/v1.7.10/patches-1.7.10.mpp",
   "signature_download_url": "",
-  "version": "1.7.9",
+  "version": "1.7.10",
   "public_key": "jUJZDs270StPJSIZ5KsoL1uPrFnrTGZMKgAtf/FxdQE="
 }

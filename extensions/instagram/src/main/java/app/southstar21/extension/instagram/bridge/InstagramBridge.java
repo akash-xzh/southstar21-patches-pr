@@ -63,6 +63,7 @@ public final class InstagramBridge {
     private static volatile Context appContext;
     private static volatile String capturedBearer;
     private static volatile String capturedMid;
+    private static volatile boolean litePrefsLoaded = false;
     private static final java.util.concurrent.ConcurrentHashMap<String, String> capturedHeaders =
             new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -443,6 +444,14 @@ public final class InstagramBridge {
     }
 
     private static AuthInfo findAuth() {
+        Context ctx = appContext;
+        if (ctx != null && !litePrefsLoaded && isLiteBridgeApp(ctx)) {
+            litePrefsLoaded = true;
+            populateLiteDeviceHeaders(ctx);
+            if (capturedMid == null || capturedMid.isEmpty()) {
+                try { scanDirForLiteHeaders(ctx.getFilesDir(), 0); } catch (Throwable ignored) {}
+            }
+        }
         String live = capturedBearer;
         if (live != null && live.startsWith("Bearer IGT:2:") && live.length() > 20) {
             AuthInfo info = new AuthInfo();
@@ -451,7 +460,6 @@ public final class InstagramBridge {
             info.myUid = extractUidFromIgt(live);
             return info;
         }
-        Context ctx = appContext;
         if (ctx == null) return null;
         try {
             String cached = ctx.getSharedPreferences("ig_bridge_cache", Context.MODE_PRIVATE)
@@ -599,32 +607,73 @@ public final class InstagramBridge {
         return null;
     }
 
+    private static void populateLiteDeviceHeaders(Context ctx) {
+        if (ctx == null) return;
+        try {
+            String[] prefNames = {"com.instagram.lite", ctx.getPackageName()};
+            for (String pn : prefNames) {
+                if (pn == null || pn.isEmpty()) continue;
+                SharedPreferences sp = ctx.getSharedPreferences(pn, Context.MODE_PRIVATE);
+                String devId = sp.getString("device_id", "").trim();
+                String famId = sp.getString("secure_family_device_id", "").trim();
+                if (!devId.isEmpty()) capturedHeaders.putIfAbsent("X-IG-Device-ID", devId);
+                if (!famId.isEmpty()) capturedHeaders.putIfAbsent("X-IG-Family-Device-ID", famId);
+            }
+            String androidId = android.provider.Settings.Secure.getString(
+                    ctx.getContentResolver(), android.provider.Settings.Secure.ANDROID_ID);
+            if (androidId != null && !androidId.isEmpty()) {
+                capturedHeaders.putIfAbsent("X-IG-Android-ID", "android-" + androidId);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void scanDirForLiteHeaders(File dir, int depth) {
+        if (dir == null || !dir.isDirectory() || depth > 2) return;
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File f : children) {
+            if (f.isDirectory()) {
+                scanDirForLiteHeaders(f, depth + 1);
+            } else if (f.isFile() && f.getName().contains("PropertiesStore") && f.length() > 16 && f.length() < 524288) {
+                try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
+                    byte[] raw = new byte[(int) f.length()];
+                    int off = 0, n;
+                    while (off < raw.length && (n = fis.read(raw, off, raw.length - off)) > 0) off += n;
+                    extractLiteHeaders(new String(raw, 0, off, StandardCharsets.ISO_8859_1));
+                } catch (Throwable ignored) {}
+            }
+        }
+    }
+
     private static void extractLiteHeaders(String txt) {
         if (txt == null || txt.isEmpty()) return;
         try {
             // PropertiesStore_v02 stores JSON objects like {"is_secure":"true","value":"...","name":"x-mid"}
+            // where "value" appears BEFORE "name" inside the same {...} object.
             String[][] targets = {
                 {"x-mid", "X-MID"},
                 {"x-ig-www-claim", "X-IG-WWW-Claim"},
                 {"ig-u-rur", "IG-U-RUR"},
                 {"ig-u-shbid", "IG-U-SHBID"},
-                {"ig-u-shbts", "IG-U-SHBTS"}
+                {"ig-u-shbts", "IG-U-SHBTS"},
+                {"ig-u-ig-direct-region-hint", "IG-U-IG-DIRECT-REGION-HINT"},
+                {"ig-u-ds-user-id", "IG-U-DS-USER-ID"}
             };
             String low = txt.toLowerCase(java.util.Locale.US);
             for (String[] pair : targets) {
                 String needle = "\"name\":\"" + pair[0] + "\"";
                 int pos = low.indexOf(needle);
                 if (pos < 0) continue;
-                // Look in a window around the matched name for "value":"..."
-                int winStart = Math.max(0, pos - 220);
-                int winEnd = Math.min(txt.length(), pos + 220);
-                String win = txt.substring(winStart, winEnd);
-                int vIdx = win.indexOf("\"value\":\"");
+                int objStart = txt.lastIndexOf('{', pos);
+                int objEnd = txt.indexOf('}', pos);
+                if (objStart < 0 || objEnd <= objStart || (objEnd - objStart) > 512) continue;
+                String obj = txt.substring(objStart, objEnd + 1);
+                int vIdx = obj.indexOf("\"value\":\"");
                 if (vIdx < 0) continue;
                 int vStart = vIdx + 9;
-                int vEnd = win.indexOf('"', vStart);
+                int vEnd = obj.indexOf('"', vStart);
                 if (vEnd > vStart && vEnd - vStart < 256) {
-                    String val = win.substring(vStart, vEnd).trim();
+                    String val = obj.substring(vStart, vEnd).trim();
                     if (!val.isEmpty()) {
                         if ("X-MID".equals(pair[1])) {
                             capturedMid = val;
@@ -1483,7 +1532,8 @@ public final class InstagramBridge {
         for (Map.Entry<String, String> h : capturedHeaders.entrySet()) {
             String k = h.getKey();
             if ("Authorization".equalsIgnoreCase(k) || "User-Agent".equalsIgnoreCase(k)
-                    || "X-IG-App-ID".equalsIgnoreCase(k) || "Accept-Language".equalsIgnoreCase(k)) continue;
+                    || "X-IG-App-ID".equalsIgnoreCase(k) || "Accept-Language".equalsIgnoreCase(k)
+                    || "X-MID".equalsIgnoreCase(k) || "X-IG-Connection-Type".equalsIgnoreCase(k)) continue;
             conn.setRequestProperty(k, h.getValue());
         }
         if (form != null && "POST".equals(method)) {
