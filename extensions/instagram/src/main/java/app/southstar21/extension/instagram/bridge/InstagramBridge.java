@@ -573,6 +573,8 @@ public final class InstagramBridge {
                     respJson = handleLiteDiag();
                 } else if ("/proxy".equals(path)) {
                     respJson = handleProxy(params);
+                } else if ("/ip".equals(path)) {
+                    respJson = handleIp();
                 } else {
                     httpStatus = 404;
                     respJson = new JSONObject().put("ok", false).put("error", "unknown endpoint: " + path);
@@ -1905,6 +1907,53 @@ public final class InstagramBridge {
             }
         }
         return hdrs;
+    }
+
+    /** Egress IP as seen from THIS app process (proxy or VPN path), for per-account routing checks. */
+    private static JSONObject handleIp() {
+        try {
+            AppProxy.route(appContext);
+            Proxy proxy = AppProxy.javaProxy(appContext);
+            URL url = new URL("https://cloudflare.com/cdn-cgi/trace");
+            HttpURLConnection conn = (HttpURLConnection) (proxy != null
+                    ? url.openConnection(proxy)
+                    : url.openConnection());
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(12000);
+            conn.setReadTimeout(12000);
+            conn.setRequestProperty("User-Agent", "curl/8.0.1");
+            int code = conn.getResponseCode();
+            InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            StringBuilder sb = new StringBuilder();
+            if (in != null) {
+                try (InputStream is = in) {
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = is.read(buf)) > 0) sb.append(new String(buf, 0, n, StandardCharsets.UTF_8));
+                }
+            }
+            String body = sb.toString();
+            return new JSONObject()
+                    .put("ok", code >= 200 && code < 300)
+                    .put("http_code", code)
+                    .put("ip", firstMatch(body, "ip"))
+                    .put("colo", firstMatch(body, "colo"))
+                    .put("warp", firstMatch(body, "warp"))
+                    .put("proxy", AppProxy.currentServer(appContext));
+        } catch (Throwable ex) {
+            try {
+                return new JSONObject().put("ok", false).put("error", String.valueOf(ex.getMessage()));
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    }
+
+    private static String firstMatch(String body, String key) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("^" + key + "=(.+)$", java.util.regex.Pattern.MULTILINE)
+                .matcher(body);
+        return m.find() ? m.group(1).trim() : "";
     }
 
     private static JSONObject handleProxy(Map<String, String> params) throws Exception {
