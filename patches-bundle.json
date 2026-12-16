@@ -1,8 +1,8 @@
 {
-  "created_at": "2026-12-16T18:42:00",
-  "description": "Instagram & Instagram Lite bridge (fixes IG Lite PropertiesStore_v02 X-MID/claim extraction, attaches X-IG-Device-ID & X-IG-Family-Device-ID, wide Lite ports, Change package name patch).",
-  "download_url": "https://github.com/akash-xzh/southstar21-patches-pr/releases/download/v1.7.10/patches-1.7.10.mpp",
+  "created_at": "2026-12-16T19:11:00",
+  "description": "Instagram & Instagram Lite bridge v1.7.11 (fixes Tigon async nativeRequest dispatch & Integer/Bum hooks, adds signed_body=SIGNATURE.<json>, real comma-colon nav_chain, POST /feed/timeline/, full IG header capture).",
+  "download_url": "https://github.com/akash-xzh/southstar21-patches-pr/releases/download/v1.7.11/patches-1.7.11.mpp",
   "signature_download_url": "",
-  "version": "1.7.10",
+  "version": "1.7.11",
   "public_key": "jUJZDs270StPJSIZ5KsoL1uPrFnrTGZMKgAtf/FxdQE="
 }

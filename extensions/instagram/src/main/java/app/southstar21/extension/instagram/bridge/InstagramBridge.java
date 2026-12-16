@@ -51,6 +51,9 @@ public final class InstagramBridge {
     };
     private static final String IG_API = "https://i.instagram.com/api/v1";
     private static final String IG_APP_ID = "567067343352427";
+    private static final String BLOKS_VERSION_ID =
+            "7d4779af40caac4ed68a9769594a4648d4606e705861bab63830698ce63954d1";
+    private static final String DEFAULT_CAPABILITIES = "3brTv10C";
     private static final String SHORTCODE_ALPHABET =
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
@@ -63,18 +66,29 @@ public final class InstagramBridge {
     private static volatile Context appContext;
     private static volatile String capturedBearer;
     private static volatile String capturedMid;
+    private static volatile String capturedDeviceUuid;
     private static volatile boolean litePrefsLoaded = false;
+    private static final String SESSION_PIGEON_ID =
+            "UFS-" + java.util.UUID.randomUUID().toString() + "-0";
     private static final java.util.concurrent.ConcurrentHashMap<String, String> capturedHeaders =
             new java.util.concurrent.ConcurrentHashMap<>();
 
-    // Native Instagram SyncHttpService + Tigon state
+    // Native Instagram AsyncHttpService (LX/01xx -> TigonServiceLayer) & SyncHttpService state
     private static volatile java.lang.reflect.Method syncSendMethod;
     private static volatile Class<?> syncReqClass;
+    private static volatile Object capturedAsyncService;
+    private static volatile java.lang.reflect.Method asyncStartMethod;
+    private static volatile Class<?> slClass;
+    private static volatile java.lang.reflect.Constructor<?> slCtor;
+    private static volatile Class<?> nMgIface;
     private static volatile Class<?> igReqClass;
     private static volatile Class<?> headerClass;
     private static volatile Object capturedPolicy;
+    private static volatile Object capturedAuthHandler;
     private static volatile Integer capturedMethodGet;
     private static volatile Integer capturedMethodPost;
+    private static volatile String capturedContentTypeMethod;
+    private static volatile String capturedContentEncodingMethod;
 
     private InstagramBridge() {}
 
@@ -113,12 +127,55 @@ public final class InstagramBridge {
                 String fn = f.getType().getName();
                 if (fn.startsWith("java.") || fn.equals("boolean")) continue;
                 if (hasUriField(v)) igReq = v;
-                else if (hasStringField(v, "i.instagram.com") || v.getClass().getDeclaredFields().length > 10) policy = v;
+                else if (v.getClass().getDeclaredFields().length > 10) policy = v;
             }
             if (igReq != null && policy != null) {
                 captureNativeRequest(igReq, policy);
             }
         } catch (Throwable ignored) {}
+    }
+
+    public static void captureNativeRequest4(Object asyncService, Object igReq, Object policy, Object sl) {
+        try {
+            if (asyncService != null && igReq != null && policy != null && sl != null) {
+                if (capturedAsyncService == null) capturedAsyncService = asyncService;
+                if (slClass == null) slClass = sl.getClass();
+                if (nMgIface == null) {
+                    for (java.lang.reflect.Field f : sl.getClass().getDeclaredFields()) {
+                        if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                        Class<?> ft = f.getType();
+                        if (ft.isInterface() && hasMethodNamed(ft, "onResponseStarted")) {
+                            nMgIface = ft;
+                            break;
+                        }
+                    }
+                }
+                if (slCtor == null && nMgIface != null) {
+                    try {
+                        java.lang.reflect.Constructor<?> c =
+                                sl.getClass().getDeclaredConstructor(nMgIface, policy.getClass());
+                        c.setAccessible(true);
+                        slCtor = c;
+                    } catch (Throwable ignored) {}
+                }
+                if (asyncStartMethod == null) {
+                    for (java.lang.reflect.Method m : asyncService.getClass().getDeclaredMethods()) {
+                        Class<?>[] pts = m.getParameterTypes();
+                        if (!java.lang.reflect.Modifier.isStatic(m.getModifiers())
+                                && "startRequest".equals(m.getName())
+                                && pts.length == 3
+                                && pts[0] == igReq.getClass()
+                                && pts[1] == policy.getClass()
+                                && pts[2] == sl.getClass()) {
+                            m.setAccessible(true);
+                            asyncStartMethod = m;
+                            break;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        captureNativeRequest(igReq, policy);
     }
 
     public static void captureNativeRequest(Object igReq, Object policy) {
@@ -129,25 +186,60 @@ public final class InstagramBridge {
             String uriStr = null;
             Integer methodInt = null;
             Object bodyObj = null;
+            Object authObj = null;
             java.util.List<?> hdrs = null;
             for (java.lang.reflect.Field f : igReq.getClass().getDeclaredFields()) {
                 if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
                 f.setAccessible(true);
                 Object v = f.get(igReq);
                 if (v == null) continue;
+                Class<?> ft = f.getType();
                 if (v instanceof java.net.URI && uriStr == null) {
                     uriStr = v.toString();
-                } else if (v instanceof Integer && methodInt == null && !java.lang.reflect.Modifier.isPublic(f.getModifiers()) == false) {
-                    if (java.lang.reflect.Modifier.isFinal(f.getModifiers())) methodInt = (Integer) v;
+                } else if (ft == Integer.class && methodInt == null) {
+                    // Only capture boxed Integer (HTTP method enum in LX/03qk; 1=POST, 3=GET),
+                    // NOT primitive int A03 (random requestId).
+                    int iv = ((Integer) v).intValue();
+                    if (iv >= 0 && iv <= 4) methodInt = (Integer) v;
                 } else if (v instanceof java.util.List) {
                     hdrs = (java.util.List<?>) v;
-                } else if (f.getType().isInterface() && hasInputStreamMethod(f.getType())) {
+                } else if (ft.isInterface() && hasInputStreamMethod(ft)) {
                     bodyObj = v;
+                } else if (ft.isInterface() && !ft.getName().startsWith("java.")) {
+                    authObj = v;
                 }
             }
-            if (hdrs != null && !hdrs.isEmpty() && headerClass == null) {
-                Object first = hdrs.get(0);
-                if (first != null) headerClass = first.getClass();
+            if (capturedAuthHandler == null && authObj != null) {
+                capturedAuthHandler = authObj;
+            }
+            if (hdrs != null && !hdrs.isEmpty()) {
+                if (headerClass == null) {
+                    Object first = hdrs.get(0);
+                    if (first != null) headerClass = first.getClass();
+                }
+                for (Object h : hdrs) {
+                    if (h != null) extractAndCaptureHeaderObj(h);
+                }
+            }
+            if (bodyObj != null && headerClass != null
+                    && (capturedContentTypeMethod == null || capturedContentEncodingMethod == null)) {
+                for (java.lang.reflect.Method m : bodyObj.getClass().getMethods()) {
+                    if (m.getParameterTypes().length == 0 && m.getReturnType() == headerClass) {
+                        try {
+                            Object hdr = m.invoke(bodyObj);
+                            if (hdr != null) {
+                                String[] kv = readHeaderPair(hdr);
+                                if (kv != null) {
+                                    if ("Content-Type".equalsIgnoreCase(kv[0])) {
+                                        capturedContentTypeMethod = m.getName();
+                                    } else if ("Content-Encoding".equalsIgnoreCase(kv[0])) {
+                                        capturedContentEncodingMethod = m.getName();
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }
             }
             if (uriStr != null && uriStr.contains("instagram.com/api/v1/")) {
                 boolean isFeed = uriStr.contains("/feed/timeline");
@@ -156,11 +248,48 @@ public final class InstagramBridge {
                     capturedPolicy = policy;
                 }
                 if (methodInt != null) {
-                    if (bodyObj == null && capturedMethodGet == null) capturedMethodGet = methodInt;
-                    if (bodyObj != null && capturedMethodPost == null) capturedMethodPost = methodInt;
+                    if (bodyObj == null && capturedMethodGet == null && methodInt.intValue() == 3) {
+                        capturedMethodGet = methodInt;
+                    }
+                    if (bodyObj != null && capturedMethodPost == null && methodInt.intValue() == 1) {
+                        capturedMethodPost = methodInt;
+                    }
                 }
             }
         } catch (Throwable ignored) {}
+    }
+
+    private static boolean hasMethodNamed(Class<?> cls, String name) {
+        for (java.lang.reflect.Method m : cls.getMethods()) {
+            if (name.equals(m.getName())) return true;
+        }
+        return false;
+    }
+
+    private static String[] readHeaderPair(Object h) {
+        if (h == null) return null;
+        try {
+            String k = null, v = null;
+            int idx = 0;
+            for (java.lang.reflect.Field f : h.getClass().getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                if (f.getType() == String.class) {
+                    f.setAccessible(true);
+                    String val = (String) f.get(h);
+                    if (idx == 0) k = val;
+                    else if (idx == 1) v = val;
+                    idx++;
+                    if (idx >= 2) break;
+                }
+            }
+            if (k != null && !k.isEmpty() && v != null) return new String[]{k, v};
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private static void extractAndCaptureHeaderObj(Object h) {
+        String[] kv = readHeaderPair(h);
+        if (kv != null) captureHeader(kv[0], kv[1]);
     }
 
     private static boolean hasNonNullPublicString(Object o) {
@@ -205,13 +334,39 @@ public final class InstagramBridge {
         if ("X-MID".equalsIgnoreCase(name)) {
             capturedMid = value;
         }
+        if ("X-IG-Device-ID".equalsIgnoreCase(name)) {
+            capturedDeviceUuid = value;
+        }
         String lower = name.toLowerCase(java.util.Locale.US);
+        // Skip per-request ephemeral headers so we never replay stale values
+        if (lower.equals("x-ig-nav-chain")
+                || lower.equals("x-pigeon-rawclienttime")
+                || lower.equals("x-ig-client-endpoint")
+                || lower.equals("x-ig-salt-ids")
+                || lower.equals("x-ig-qpl-id-mapping")
+                || lower.equals("x-meta-zca")
+                || lower.equals("x-ig-session-visitation")
+                || lower.equals("x-ig-attest-params")
+                || lower.equals("x-ig-accept-hint")
+                || lower.equals("x-ig-d")
+                || lower.equals("content-length")
+                || lower.equals("content-type")
+                || lower.equals("content-encoding")
+                || lower.startsWith("x-ig-app-start-")
+                || lower.startsWith("x-ig-primed-")
+                || lower.startsWith("x-ig-feed-")
+                || lower.startsWith("x-ig-tail-")
+                || lower.startsWith("x-fb-product-")
+                || lower.startsWith("x-dsp-")) {
+            return;
+        }
         if (lower.equals("user-agent")
                 || lower.startsWith("x-ig-")
                 || lower.startsWith("ig-")
                 || lower.startsWith("x-bloks-")
+                || lower.startsWith("x-fb-")
                 || lower.equals("accept-language")
-                || lower.equals("x-fb-connection-type")) {
+                || lower.equals("x-pigeon-session-id")) {
             capturedHeaders.put(name, value);
         }
     }
@@ -719,14 +874,16 @@ public final class InstagramBridge {
         if (reelsToScroll > 4) reelsToScroll = 4;
         java.util.Random rng = new java.util.Random();
 
-        // 1. Refresh Search / Explore feed
+        // 1. Refresh Search / Explore feed (LX/0C52)
         String exploreSession = newUuid();
-        pendingNavChain = "XNavChainingStart->Instagram_MainFeedFragment->Instagram_ExploreFragment";
+        pendingNavChain = navChainExplore();
         HttpResult expRes;
         try {
             expRes = request(auth, "GET",
-                    IG_API + "/discover/topical_explore/?is_prefetch=false&omit_cover_media=true&use_sectional_payload=true&timezone_offset=21600&session_id="
-                            + URLEncoder.encode(exploreSession, "UTF-8") + "&include_fixed_destinations=true",
+                    IG_API + "/discover/topical_explore/?is_prefetch=false&omit_cover_media=true&use_sectional_payload=true&timezone_offset="
+                            + timezoneOffsetSec()
+                            + "&session_id=" + URLEncoder.encode(exploreSession, "UTF-8")
+                            + "&include_fixed_destinations=true&reels_configuration=hide_hero&is_ptr=false&is_auto_refresh=false",
                     null);
         } finally {
             pendingNavChain = "";
@@ -743,9 +900,10 @@ public final class InstagramBridge {
         clipsForm.put("container_module", "clips_viewer_clips_tab");
         clipsForm.put("seen_reels", "[]");
         clipsForm.put("enable_mixed_media_chaining", "true");
+        clipsForm.put("_uuid", getDeviceUuid(appContext));
         if (!auth.myUid.isEmpty()) clipsForm.put("_uid", auth.myUid);
 
-        pendingNavChain = "XNavChainingStart->Instagram_ExploreFragment->Instagram_ClipsFragment";
+        pendingNavChain = navChainClips();
         HttpResult reelsRes;
         try {
             reelsRes = request(auth, "POST", IG_API + "/clips/discover/", clipsForm);
@@ -822,8 +980,9 @@ public final class InstagramBridge {
             nextForm.put("container_module", "clips_viewer_clips_tab");
             nextForm.put("seen_reels", seenArr.toString());
             if (!maxId.isEmpty()) nextForm.put("max_id", maxId);
+            nextForm.put("_uuid", getDeviceUuid(appContext));
             if (!auth.myUid.isEmpty()) nextForm.put("_uid", auth.myUid);
-            pendingNavChain = "XNavChainingStart->Instagram_ExploreFragment->Instagram_ClipsFragment";
+            pendingNavChain = navChainClips();
             try {
                 HttpResult nr = request(auth, "POST", IG_API + "/clips/discover/", nextForm);
                 nextCode = nr.code;
@@ -960,16 +1119,18 @@ public final class InstagramBridge {
         String masked = auth.bearer.length() > 24
                 ? auth.bearer.substring(0, 20) + "..."
                 : "***";
-        boolean nativeReady = USE_NATIVE && syncSendMethod != null && syncReqClass != null
-                && igReqClass != null && capturedPolicy != null && headerClass != null;
+        boolean nativeReady = isNativeReady();
         return new JSONObject()
                 .put("ok", true)
                 .put("pref_file", auth.prefFile)
                 .put("my_uid", auth.myUid)
                 .put("token_prefix", masked)
                 .put("transport", nativeReady ? "native_tigon" : "httpurlconnection")
+                .put("has_async", capturedAsyncService != null && asyncStartMethod != null && slCtor != null)
+                .put("has_sync", syncSendMethod != null && syncReqClass != null)
                 .put("has_get", capturedMethodGet != null)
                 .put("has_post", capturedMethodPost != null)
+                .put("ct_method", capturedContentTypeMethod != null ? capturedContentTypeMethod : "")
                 .put("captured_headers", capturedHeaders.size())
                 .put("ua", capturedHeaders.getOrDefault("User-Agent", userAgent()));
     }
@@ -1119,31 +1280,42 @@ public final class InstagramBridge {
             } catch (Throwable ignored) {}
         }
 
-        Map<String, String> form = new LinkedHashMap<>();
-        form.put("user_id", uid);
-        if (!auth.myUid.isEmpty()) form.put("_uid", auth.myUid);
-        form.put("radio_type", radioType());
         String containerModule = params.getOrDefault("container_module", "").trim();
         if (containerModule.isEmpty()) containerModule = "profile";
-        form.put("container_module", containerModule);
+        String devUuid = getDeviceUuid(appContext);
+        String androidId = getAndroidId(appContext);
+        String navChain = wantFollow
+                ? navChainSearchToProfile()
+                : ("following".equals(containerModule) ? navChainFollowing() : navChainSearchToProfile());
+
+        Map<String, String> signedFields = new LinkedHashMap<>();
+        signedFields.put("user_id", uid);
+        signedFields.put("radio_type", radioType());
+        signedFields.put("container_module", containerModule);
         if (wantFollow) {
-            form.put("include_follow_friction_check", "1");
-            // Full telemetry params copied from real app follow builder LX/0GiT;->A01
-            form.put("nav_chain", navChainSearchToProfile());
-            if (!lastSearchSessionId.isEmpty()) form.put("chaining_session_id", lastSearchSessionId);
-            if (!lastSearchSessionId.isEmpty()) form.put("search_session_id", lastSearchSessionId);
-            if (!lastQueryText.isEmpty()) form.put("query_text", lastQueryText);
-            if (!lastRankToken.isEmpty()) form.put("rank_token", lastRankToken);
-            form.put("follow_source", "search");
-            form.put("entrypoint", "search_result");
-            form.put("delivery_class", "organic");
-            form.put("check_pastis", "false");
-            form.put("is_suggested_user", "false");
-            form.put("keep_notification_subscription", "false");
-            pendingNavChain = navChainSearchToProfile();
+            signedFields.put("nav_chain", navChain);
+            signedFields.put("include_follow_friction_check", "1");
+            if (!androidId.isEmpty()) signedFields.put("device_id", androidId);
+            if (!lastSearchSessionId.isEmpty()) signedFields.put("chaining_session_id", lastSearchSessionId);
+            if (!lastSearchSessionId.isEmpty()) signedFields.put("search_session_id", lastSearchSessionId);
+            if (!lastQueryText.isEmpty()) signedFields.put("query_text", lastQueryText);
+            if (!lastRankToken.isEmpty()) signedFields.put("rank_token", lastRankToken);
+            signedFields.put("follow_source", "search");
+            signedFields.put("entrypoint", "search_result");
+            signedFields.put("delivery_class", "organic");
+            signedFields.put("check_pastis", "false");
+            signedFields.put("is_suggested_user", "false");
+            signedFields.put("keep_notification_subscription", "false");
+            pendingNavChain = navChain;
         } else if ("following".equals(containerModule)) {
-            pendingNavChain = "XNavChainingStart->Instagram_ProfileFragment->Instagram_FollowListFragment";
+            signedFields.put("nav_chain", navChain);
+            pendingNavChain = navChain;
         }
+        if (!devUuid.isEmpty()) signedFields.put("_uuid", devUuid);
+        if (!auth.myUid.isEmpty()) signedFields.put("_uid", auth.myUid);
+
+        // Real app (LX/0GjJ;->A01 & LX/02qE;->A0L) sets A0V=true -> signed_body=SIGNATURE.<json>
+        Map<String, String> form = signForm(signedFields, null);
 
         HttpResult res;
         try {
@@ -1208,7 +1380,7 @@ public final class InstagramBridge {
         }
 
         HttpResult res;
-        pendingNavChain = "XNavChainingStart->Instagram_ProfileFragment->Instagram_FollowListFragment";
+        pendingNavChain = navChainFollowing();
         try {
             res = request(auth, "GET", url.toString(), null);
         } finally {
@@ -1291,23 +1463,26 @@ public final class InstagramBridge {
         // Human-like: feed warm-up before liking (real app always has feed traffic)
         if (wantLike) warmUpFeed(auth);
 
-        // Real nav chain from DEX: feed like comes from MainFeed, reel like passes through Clips viewer
-        String navChain = isReel
-                ? "XNavChainingStart->Instagram_MainFeedFragment->Instagram_ClipsFragment"
-                : "XNavChainingStart->Instagram_MainFeedFragment";
+        // Real nav chain from DEX (LX/03dc / LX/03b1): comma-separated colon tuples
+        String navChain = isReel ? navChainClips() : navChainMainFeed();
+        String devUuid = getDeviceUuid(appContext);
 
-        Map<String, String> form = new LinkedHashMap<>();
-        form.put("d", "0");
-        form.put("media_id", mediaId);
-        if (!auth.myUid.isEmpty()) form.put("_uid", auth.myUid);
-        form.put("is_offline_request", "false");
-        form.put("module_name", module);
-        form.put("container_module", module);
-        form.put("radio_type", radioType());
-        if (wantLike) {
-            form.put("nav_chain", navChain);
-            pendingNavChain = navChain;
-        }
+        // Real app (LX/02ps;->A0L + LX/06uJ;->A0O(["d"])) keeps "d" unsigned and signs all other params
+        Map<String, String> unsignedFields = new LinkedHashMap<>();
+        unsignedFields.put("d", "0");
+
+        Map<String, String> signedFields = new LinkedHashMap<>();
+        signedFields.put("media_id", mediaId);
+        signedFields.put("is_offline_request", "false");
+        signedFields.put("module_name", module);
+        signedFields.put("container_module", module);
+        signedFields.put("nav_chain", navChain);
+        signedFields.put("radio_type", radioType());
+        if (!devUuid.isEmpty()) signedFields.put("_uuid", devUuid);
+        if (!auth.myUid.isEmpty()) signedFields.put("_uid", auth.myUid);
+
+        pendingNavChain = navChain;
+        Map<String, String> form = signForm(signedFields, unsignedFields);
 
         HttpResult res;
         try {
@@ -1447,16 +1622,150 @@ public final class InstagramBridge {
         return java.util.UUID.randomUUID().toString();
     }
 
-    // Real nav chain format from DEX (LX/03ct; navigation logger): modules joined by ->
-    private static String navChainSearchToProfile() {
-        return "XNavChainingStart->Instagram_Search_SearchFragment->Instagram_UserDetailFragment";
+    // Real nav chain format from DEX (LX/03dc / LX/03b1): comma-separated colon tuples
+    // matching ^(?:[^:,]+(?::[^:,]*){0,7})(?:,[^:,]+(?::[^:,]*){0,7})*$
+    private static String navChainTs() {
+        return Long.toString(System.currentTimeMillis() / 1000L);
     }
 
-    // Warm-up: real app fetches feed constantly in background; do one before acting
-    private static void warmUpFeed(AuthInfo auth) {
+    private static String navChainMainFeed() {
+        return "MainFeedFragment:feed_timeline:0:warm_start:::" + navChainTs();
+    }
+
+    private static String navChainExplore() {
+        String ts = navChainTs();
+        return "MainFeedFragment:feed_timeline:0:warm_start:::" + ts
+                + ",ExploreFragment:explore_popular:1:tab_click:::" + ts;
+    }
+
+    private static String navChainClips() {
+        String ts = navChainTs();
+        return "MainFeedFragment:feed_timeline:0:warm_start:::" + ts
+                + ",ClipsViewerFragment:clips_viewer_clips_tab:1:clips_tab:::" + ts;
+    }
+
+    private static String navChainSearchToProfile() {
+        String ts = navChainTs();
+        return "MainFeedFragment:feed_timeline:0:warm_start:::" + ts
+                + ",SearchFragment:search:1:search_click:::" + ts
+                + ",UserDetailFragment:profile:2:search_result:::" + ts;
+    }
+
+    private static String navChainFollowing() {
+        String ts = navChainTs();
+        return "MainFeedFragment:feed_timeline:0:warm_start:::" + ts
+                + ",UserDetailFragment:profile:1:profile_click:::" + ts
+                + ",FollowListFragment:following:2:following_click:::" + ts;
+    }
+
+    private static String timezoneOffsetSec() {
         try {
-            request(auth, "GET", IG_API + "/feed/timeline/", null);
-        } catch (Throwable ignored) {}
+            java.util.TimeZone tz = java.util.TimeZone.getDefault();
+            return Long.toString(tz.getOffset(System.currentTimeMillis()) / 1000L);
+        } catch (Throwable ignored) {
+            return "21600";
+        }
+    }
+
+    private static String pigeonRawClientTime() {
+        return String.format(java.util.Locale.US, "%.3f", System.currentTimeMillis() / 1000.0);
+    }
+
+    private static String getAndroidId(Context ctx) {
+        String cap = capturedHeaders.get("X-IG-Android-ID");
+        if (cap != null && !cap.isEmpty()) return cap;
+        if (ctx != null) {
+            try {
+                String aid = android.provider.Settings.Secure.getString(
+                        ctx.getContentResolver(), android.provider.Settings.Secure.ANDROID_ID);
+                if (aid != null && !aid.isEmpty()) return "android-" + aid;
+            } catch (Throwable ignored) {}
+        }
+        return "";
+    }
+
+    private static String getDeviceUuid(Context ctx) {
+        String cached = capturedDeviceUuid;
+        if (cached != null && !cached.isEmpty()) return cached;
+        String cap = capturedHeaders.get("X-IG-Device-ID");
+        if (cap != null && !cap.isEmpty()) {
+            capturedDeviceUuid = cap;
+            return cap;
+        }
+        if (ctx != null) {
+            try {
+                String[] prefNames = {"com.instagram.lite", ctx.getPackageName(), "ig_bridge_cache", "AuthHeaderPrefs"};
+                String[] keys = {"device_id", "bridge_device_uuid", "analytics_device_id", "uuid"};
+                for (String pn : prefNames) {
+                    if (pn == null || pn.isEmpty()) continue;
+                    SharedPreferences sp = ctx.getSharedPreferences(pn, Context.MODE_PRIVATE);
+                    for (String k : keys) {
+                        String v = sp.getString(k, "").trim();
+                        if (v.length() >= 16) {
+                            capturedDeviceUuid = v;
+                            capturedHeaders.putIfAbsent("X-IG-Device-ID", v);
+                            return v;
+                        }
+                    }
+                }
+                String gen = newUuid();
+                ctx.getSharedPreferences("ig_bridge_cache", Context.MODE_PRIVATE)
+                        .edit().putString("bridge_device_uuid", gen).apply();
+                capturedDeviceUuid = gen;
+                return gen;
+            } catch (Throwable ignored) {}
+        }
+        return newUuid();
+    }
+
+    /**
+     * Real IG API signing wrapper (LX/06uJ;->A05 + LX/03Gy;->A00):
+     * serializes signedFields into JSON and sends signed_body=SIGNATURE.<json>,
+     * preserving any unsignedFields (like "d" on media like/unlike) as plain form params.
+     */
+    private static Map<String, String> signForm(Map<String, String> signedFields, Map<String, String> unsignedFields)
+            throws Exception {
+        JSONObject payload = new JSONObject();
+        if (signedFields != null) {
+            for (Map.Entry<String, String> e : signedFields.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null) {
+                    payload.put(e.getKey(), e.getValue());
+                }
+            }
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        if (unsignedFields != null) {
+            for (Map.Entry<String, String> e : unsignedFields.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null) {
+                    out.put(e.getKey(), e.getValue());
+                }
+            }
+        }
+        out.put("signed_body", "SIGNATURE." + payload.toString());
+        return out;
+    }
+
+    // Warm-up: real app uses POST /api/v1/feed/timeline/ (LX/02wu;->A01 + LX/03cd;->A01)
+    private static void warmUpFeed(AuthInfo auth) {
+        String prevNav = pendingNavChain;
+        pendingNavChain = navChainMainFeed();
+        try {
+            Map<String, String> feedForm = new LinkedHashMap<>();
+            feedForm.put("reason", "cold_start_fetch");
+            feedForm.put("is_pull_to_refresh", "0");
+            feedForm.put("is_first_request_after_signup", "0");
+            feedForm.put("bloks_versioning_id", BLOKS_VERSION_ID);
+            feedForm.put("timezone_offset", timezoneOffsetSec());
+            feedForm.put("feed_view_info", "[]");
+            feedForm.put("client_recorded_request_time_ms", Long.toString(System.currentTimeMillis()));
+            String devUuid = getDeviceUuid(appContext);
+            if (!devUuid.isEmpty()) feedForm.put("_uuid", devUuid);
+            if (!auth.myUid.isEmpty()) feedForm.put("_uid", auth.myUid);
+            request(auth, "POST", IG_API + "/feed/timeline/", feedForm);
+        } catch (Throwable ignored) {
+        } finally {
+            pendingNavChain = prevNav;
+        }
     }
 
     private static String radioType() {
@@ -1488,13 +1797,19 @@ public final class InstagramBridge {
         String body;
     }
 
+    private static boolean isNativeReady() {
+        boolean hasAsync = capturedAsyncService != null && asyncStartMethod != null
+                && slCtor != null && nMgIface != null;
+        boolean hasSync = syncSendMethod != null && syncReqClass != null;
+        return USE_NATIVE && (hasAsync || hasSync)
+                && igReqClass != null && capturedPolicy != null && headerClass != null;
+    }
+
     private static HttpResult request(AuthInfo auth, String method, String urlStr, Map<String, String> form)
             throws Exception {
-        // v3: prefer the app's own Tigon/SyncHttpService transport (identical TLS/JA3,
-        // header order, and request signing). Fall back to HttpURLConnection only if
-        // the native machinery was never captured (e.g. app just installed, no traffic yet).
-        if (USE_NATIVE && nativeVerified && syncSendMethod != null && syncReqClass != null
-                && igReqClass != null && capturedPolicy != null && headerClass != null) {
+        // v3: prefer the app's own Tigon/AsyncHttpService/SyncHttpService transport
+        // (identical TLS/JA3, HTTP/2/3, header ordering, and Tigon auth).
+        if (isNativeReady()) {
             try {
                 HttpResult nr = nativeRequest(auth, method, urlStr, form);
                 if (nr != null && nr.body != null && !nr.body.isEmpty()) return nr;
@@ -1503,6 +1818,52 @@ public final class InstagramBridge {
             }
         }
         return javaRequest(auth, method, urlStr, form);
+    }
+
+    private static Map<String, String> buildRequestHeaders(AuthInfo auth, boolean includeAuthHeaders) {
+        Map<String, String> hdrs = new LinkedHashMap<>();
+        if (includeAuthHeaders) {
+            if (auth.bearer != null && !auth.bearer.startsWith("Cookie:")) {
+                hdrs.put("Authorization", auth.bearer);
+            }
+            if (capturedMid != null && !capturedMid.isEmpty()) {
+                hdrs.put("X-MID", capturedMid);
+            }
+        }
+        hdrs.put("User-Agent", capturedHeaders.getOrDefault("User-Agent", userAgent()));
+        hdrs.put("X-IG-App-ID", capturedHeaders.getOrDefault("X-IG-App-ID", IG_APP_ID));
+        hdrs.put("X-IG-Connection-Type", capturedHeaders.getOrDefault("X-IG-Connection-Type", "WIFI"));
+        hdrs.put("Accept-Language", capturedHeaders.getOrDefault("Accept-Language", "en-US"));
+        hdrs.put("X-IG-Capabilities", capturedHeaders.getOrDefault("X-IG-Capabilities", DEFAULT_CAPABILITIES));
+        hdrs.put("X-IG-App-Locale", capturedHeaders.getOrDefault("X-IG-App-Locale", "en_US"));
+        hdrs.put("X-IG-Device-Locale", capturedHeaders.getOrDefault("X-IG-Device-Locale", "en_US"));
+        hdrs.put("X-IG-Mapped-Locale", capturedHeaders.getOrDefault("X-IG-Mapped-Locale", "en_US"));
+        hdrs.put("X-Bloks-Version-Id", capturedHeaders.getOrDefault("X-Bloks-Version-Id", BLOKS_VERSION_ID));
+        hdrs.put("X-Bloks-Is-Layout-RTL", capturedHeaders.getOrDefault("X-Bloks-Is-Layout-RTL", "false"));
+        hdrs.put("X-FB-HTTP-Engine", capturedHeaders.getOrDefault("X-FB-HTTP-Engine", "Tigon/Liger"));
+        hdrs.put("X-IG-Timezone-Offset", capturedHeaders.getOrDefault("X-IG-Timezone-Offset", timezoneOffsetSec()));
+        hdrs.put("X-IG-Device-Timezone",
+                capturedHeaders.getOrDefault("X-IG-Device-Timezone", java.util.TimeZone.getDefault().getID()));
+        String devUuid = getDeviceUuid(appContext);
+        if (!devUuid.isEmpty()) hdrs.put("X-IG-Device-ID", devUuid);
+        String aid = getAndroidId(appContext);
+        if (!aid.isEmpty()) hdrs.put("X-IG-Android-ID", aid);
+        hdrs.put("X-Pigeon-Session-Id", capturedHeaders.getOrDefault("X-Pigeon-Session-Id", SESSION_PIGEON_ID));
+        hdrs.put("X-Pigeon-Rawclienttime", pigeonRawClientTime());
+        if (!pendingNavChain.isEmpty()) {
+            hdrs.put("X-IG-Nav-Chain", pendingNavChain);
+        }
+        for (Map.Entry<String, String> h : capturedHeaders.entrySet()) {
+            String k = h.getKey();
+            String kl = k.toLowerCase(java.util.Locale.US);
+            if (kl.equals("authorization") || kl.equals("x-mid")
+                    || kl.equals("x-ig-nav-chain") || kl.equals("x-pigeon-rawclienttime")) continue;
+            if (!includeAuthHeaders && kl.startsWith("ig-u-")) continue;
+            if (!hdrs.containsKey(k)) {
+                hdrs.put(k, h.getValue());
+            }
+        }
+        return hdrs;
     }
 
     private static HttpResult javaRequest(AuthInfo auth, String method, String urlStr, Map<String, String> form)
@@ -1516,25 +1877,9 @@ public final class InstagramBridge {
             conn.setRequestProperty("Cookie", ck);
             String csrf = extractCookieParam(ck, "csrftoken");
             if (!csrf.isEmpty()) conn.setRequestProperty("X-CSRFToken", csrf);
-        } else {
-            conn.setRequestProperty("Authorization", auth.bearer);
         }
-        if (capturedMid != null && !capturedMid.isEmpty()) {
-            conn.setRequestProperty("X-MID", capturedMid);
-        }
-        conn.setRequestProperty("User-Agent", capturedHeaders.getOrDefault("User-Agent", userAgent()));
-        conn.setRequestProperty("X-IG-App-ID", capturedHeaders.getOrDefault("X-IG-App-ID", IG_APP_ID));
-        conn.setRequestProperty("X-IG-Connection-Type", "WIFI");
-        conn.setRequestProperty("Accept-Language", capturedHeaders.getOrDefault("Accept-Language", "en-US"));
-        if (!pendingNavChain.isEmpty()) {
-            conn.setRequestProperty("X-IG-Nav-Chain", pendingNavChain);
-        }
-        for (Map.Entry<String, String> h : capturedHeaders.entrySet()) {
-            String k = h.getKey();
-            if ("Authorization".equalsIgnoreCase(k) || "User-Agent".equalsIgnoreCase(k)
-                    || "X-IG-App-ID".equalsIgnoreCase(k) || "Accept-Language".equalsIgnoreCase(k)
-                    || "X-MID".equalsIgnoreCase(k) || "X-IG-Connection-Type".equalsIgnoreCase(k)) continue;
-            conn.setRequestProperty(k, h.getValue());
+        for (Map.Entry<String, String> h : buildRequestHeaders(auth, true).entrySet()) {
+            conn.setRequestProperty(h.getKey(), h.getValue());
         }
         if (form != null && "POST".equals(method)) {
             StringBuilder sb = new StringBuilder();
@@ -1587,9 +1932,10 @@ public final class InstagramBridge {
     private static HttpResult nativeRequest(AuthInfo auth, String method, String urlStr, Map<String, String> form)
             throws Exception {
         boolean isPost = "POST".equalsIgnoreCase(method);
+        // LX/03tz: 1 = POST, 3 = GET
         Integer methodInt = isPost
                 ? (capturedMethodPost != null ? capturedMethodPost : Integer.valueOf(1))
-                : (capturedMethodGet != null ? capturedMethodGet : Integer.valueOf(2));
+                : (capturedMethodGet != null ? capturedMethodGet : Integer.valueOf(3));
 
         java.lang.reflect.Constructor<?> igCtor = null;
         for (java.lang.reflect.Constructor<?> c : igReqClass.getDeclaredConstructors()) {
@@ -1614,6 +1960,7 @@ public final class InstagramBridge {
             }
             final byte[] data = sb.toString().getBytes(StandardCharsets.UTF_8);
             final Object contentTypeHdr = newHeader("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+            final String ctMethodName = capturedContentTypeMethod;
             bodyProxy = java.lang.reflect.Proxy.newProxyInstance(
                     bodyIface.getClassLoader(),
                     new Class<?>[]{bodyIface},
@@ -1625,32 +1972,98 @@ public final class InstagramBridge {
                             return (long) data.length;
                         }
                         if (m.getReturnType() == headerClass) {
-                            return "Bup".equals(m.getName()) ? contentTypeHdr : null;
+                            String mn = m.getName();
+                            if (ctMethodName != null) {
+                                return ctMethodName.equals(mn) ? contentTypeHdr : null;
+                            }
+                            return ("Bum".equals(mn) || "Bup".equals(mn)) ? contentTypeHdr : null;
                         }
                         return null;
                     });
         }
 
+        // TigonServiceLayer attaches Authorization, X-MID, and IG-U-* natively via IGTigonAuthHandler.
         java.util.List<Object> hdrs = new java.util.ArrayList<>();
-        hdrs.add(newHeader("Authorization", auth.bearer));
-        if (capturedMid != null && !capturedMid.isEmpty()) {
-            hdrs.add(newHeader("X-MID", capturedMid));
-        }
-        hdrs.add(newHeader("User-Agent", capturedHeaders.getOrDefault("User-Agent", userAgent())));
-        hdrs.add(newHeader("X-IG-App-ID", capturedHeaders.getOrDefault("X-IG-App-ID", IG_APP_ID)));
-        hdrs.add(newHeader("X-IG-Connection-Type", "WIFI"));
-        hdrs.add(newHeader("Accept-Language", capturedHeaders.getOrDefault("Accept-Language", "en-US")));
-        for (Map.Entry<String, String> h : capturedHeaders.entrySet()) {
-            String k = h.getKey();
-            if ("Authorization".equalsIgnoreCase(k) || "User-Agent".equalsIgnoreCase(k)
-                    || "X-IG-App-ID".equalsIgnoreCase(k) || "Accept-Language".equalsIgnoreCase(k)
-                    || "X-MID".equalsIgnoreCase(k) || "X-IG-Connection-Type".equalsIgnoreCase(k)) continue;
-            hdrs.add(newHeader(k, h.getValue()));
+        for (Map.Entry<String, String> h : buildRequestHeaders(auth, false).entrySet()) {
+            hdrs.add(newHeader(h.getKey(), h.getValue()));
         }
 
         Object igReq = igCtor.newInstance(
-                null, bodyProxy, methodInt, urlStr, hdrs, new LinkedHashMap<>(),
-                Boolean.TRUE, Boolean.TRUE, Boolean.FALSE);
+                capturedAuthHandler, bodyProxy, methodInt, urlStr, hdrs, new LinkedHashMap<>(),
+                Boolean.TRUE, Boolean.FALSE, Boolean.FALSE);
+
+        // Preferred path: AsyncHttpService (LX/01xx.startRequest -> TigonServiceLayer) directly
+        if (capturedAsyncService != null && asyncStartMethod != null && slCtor != null && nMgIface != null) {
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            final ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            final int[] statusHolder = new int[]{0};
+            final java.io.IOException[] errHolder = new java.io.IOException[]{null};
+            Object nMgProxy = java.lang.reflect.Proxy.newProxyInstance(
+                    nMgIface.getClassLoader(),
+                    new Class<?>[]{nMgIface},
+                    (proxy, m, args) -> {
+                        String mn = m.getName();
+                        if ("onResponseStarted".equals(mn) && args != null && args.length > 0 && args[0] != null) {
+                            Object info = args[0];
+                            int code = 0;
+                            for (java.lang.reflect.Field f : info.getClass().getDeclaredFields()) {
+                                if (f.getType() == int.class && !java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                                    f.setAccessible(true);
+                                    int v = f.getInt(info);
+                                    if ("A01".equals(f.getName())) {
+                                        code = v;
+                                        break;
+                                    } else if (code == 0 && v >= 100 && v <= 599) {
+                                        code = v;
+                                    }
+                                }
+                            }
+                            statusHolder[0] = code;
+                        } else if ("onNewData".equals(mn) && args != null && args.length > 0
+                                && args[0] instanceof java.nio.ByteBuffer) {
+                            java.nio.ByteBuffer bb = (java.nio.ByteBuffer) args[0];
+                            int rem = bb.remaining();
+                            if (rem > 0) {
+                                byte[] tmp = new byte[rem];
+                                bb.get(tmp);
+                                synchronized (baos) {
+                                    baos.write(tmp);
+                                }
+                            }
+                        } else if ("onComplete".equals(mn)) {
+                            latch.countDown();
+                        } else if ("onFailed".equals(mn)) {
+                            if (args != null && args.length > 0 && args[0] instanceof java.io.IOException) {
+                                errHolder[0] = (java.io.IOException) args[0];
+                            }
+                            latch.countDown();
+                        }
+                        return null;
+                    });
+            Object sl = slCtor.newInstance(nMgProxy, capturedPolicy);
+            asyncStartMethod.invoke(capturedAsyncService, igReq, capturedPolicy, sl);
+            if (!latch.await(20, java.util.concurrent.TimeUnit.SECONDS)) {
+                throw new java.io.IOException("Tigon async timeout");
+            }
+            if (errHolder[0] != null && baos.size() == 0 && statusHolder[0] == 0) {
+                throw errHolder[0];
+            }
+            byte[] rawBytes;
+            synchronized (baos) {
+                rawBytes = baos.toByteArray();
+            }
+            rawBytes = maybeGunzip(rawBytes);
+            String bodyStr = new String(rawBytes, StandardCharsets.UTF_8);
+            HttpResult out = new HttpResult();
+            out.code = statusHolder[0] > 0 ? statusHolder[0] : 200;
+            out.body = bodyStr;
+            if (!bodyStr.isEmpty()) nativeVerified = true;
+            Log.i(TAG, "tigon_async " + method + " " + urlStr + " -> " + out.code + " len=" + bodyStr.length());
+            return out;
+        }
+
+        // Secondary path: SyncHttpService (LX/02sy.A00)
+        if (syncSendMethod == null || syncReqClass == null) return null;
         java.lang.reflect.Constructor<?> syncCtor =
                 syncReqClass.getDeclaredConstructor(igReqClass, capturedPolicy.getClass());
         syncCtor.setAccessible(true);
@@ -1691,15 +2104,7 @@ public final class InstagramBridge {
                         byte[] buf = new byte[8192];
                         int n;
                         while ((n = is.read(buf)) > 0) baos.write(buf, 0, n);
-                        byte[] rawBytes = baos.toByteArray();
-                        if (rawBytes.length >= 2 && rawBytes[0] == (byte) 0x1f && rawBytes[1] == (byte) 0x8b) {
-                            try (java.util.zip.GZIPInputStream gis =
-                                         new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(rawBytes))) {
-                                ByteArrayOutputStream ungzip = new ByteArrayOutputStream();
-                                while ((n = gis.read(buf)) > 0) ungzip.write(buf, 0, n);
-                                rawBytes = ungzip.toByteArray();
-                            }
-                        }
+                        byte[] rawBytes = maybeGunzip(baos.toByteArray());
                         bodyStr = new String(rawBytes, StandardCharsets.UTF_8);
                     }
                 }
@@ -1708,10 +2113,6 @@ public final class InstagramBridge {
         HttpResult out = new HttpResult();
         out.code = statusCode > 0 ? statusCode : 200;
         out.body = bodyStr;
-        // v3: mark native transport verified only when a response actually carries a
-        // non-empty body — earlier versions saw empty bodies from SyncHttpService on
-        // 456.x, which is why it was disabled. If it works, TLS/JA3 is now identical
-        // to the real app for every bridge request.
         if (out.body != null && !out.body.isEmpty()) {
             nativeVerified = true;
         }
@@ -1720,6 +2121,21 @@ public final class InstagramBridge {
                 + " len=" + bodyStr.length()
                 + " head=" + truncate(bodyStr, 120).replace('\n', ' '));
         return out;
+    }
+
+    private static byte[] maybeGunzip(byte[] rawBytes) {
+        if (rawBytes != null && rawBytes.length >= 2
+                && rawBytes[0] == (byte) 0x1f && rawBytes[1] == (byte) 0x8b) {
+            try (java.util.zip.GZIPInputStream gis =
+                         new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(rawBytes))) {
+                ByteArrayOutputStream ungzip = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = gis.read(buf)) > 0) ungzip.write(buf, 0, n);
+                return ungzip.toByteArray();
+            } catch (Throwable ignored) {}
+        }
+        return rawBytes != null ? rawBytes : new byte[0];
     }
 
     private static String cleanUsername(String raw) {

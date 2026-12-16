@@ -55,7 +55,7 @@ val instagramBridgePatch = bytecodePatch(
             }
             startReqMethod.addInstruction(
                 0,
-                "invoke-static { p1, p2 }, $BRIDGE_CLASS->captureNativeRequest(Ljava/lang/Object;Ljava/lang/Object;)V",
+                "invoke-static { p0, p1, p2, p3 }, $BRIDGE_CLASS->captureNativeRequest4(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V",
             )
         }
 
