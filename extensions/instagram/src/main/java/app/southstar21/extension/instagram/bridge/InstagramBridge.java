@@ -1248,6 +1248,7 @@ public final class InstagramBridge {
         String uid = params.getOrDefault("uid", "").trim();
         String username = cleanUsername(params.getOrDefault("username", ""));
         String type = params.getOrDefault("type", "1").trim();
+        String mode = params.getOrDefault("mode", "v1").trim();
         int verifyDelay = parseInt(params.get("verify_delay"), 2500);
 
         if (uid.isEmpty()) {
@@ -1286,6 +1287,17 @@ public final class InstagramBridge {
             try {
                 request(auth, "GET", IG_API + "/users/" + uid + "/info/", null);
             } catch (Throwable ignored) {}
+            if ("v2".equalsIgnoreCase(mode)) {
+                try {
+                    request(auth, "GET", IG_API + "/friendships/show/" + uid + "/", null);
+                } catch (Throwable ignored) {}
+                try {
+                    request(auth, "GET", IG_API + "/feed/user/" + uid + "/?count=12", null);
+                } catch (Throwable ignored) {}
+                try {
+                    Thread.sleep(1500 + new java.util.Random().nextInt(1700));
+                } catch (InterruptedException ignored) {}
+            }
         }
 
         String containerModule = params.getOrDefault("container_module", "").trim();
@@ -1444,6 +1456,7 @@ public final class InstagramBridge {
         String shortcode = params.getOrDefault("shortcode", "").trim();
         String url = params.getOrDefault("url", "").trim();
         String type = params.getOrDefault("type", "1").trim();
+        String mode = params.getOrDefault("mode", "v1").trim();
         int verifyDelay = parseInt(params.get("verify_delay"), 2000);
 
         if (shortcode.isEmpty() && !url.isEmpty()) {
@@ -1457,8 +1470,16 @@ public final class InstagramBridge {
         }
 
         // Pre-fetch media info like opening the post/reel before liking
+        String authorPk = "";
         try {
-            request(auth, "GET", IG_API + "/media/" + mediaId + "/info/", null);
+            HttpResult preInfo = request(auth, "GET", IG_API + "/media/" + mediaId + "/info/", null);
+            JSONObject preJson = parseJson(preInfo.body);
+            JSONArray preItems = preJson != null ? preJson.optJSONArray("items") : null;
+            if (preItems != null && preItems.length() > 0) {
+                JSONObject item0 = preItems.optJSONObject(0);
+                JSONObject u0 = item0 != null ? item0.optJSONObject("user") : null;
+                if (u0 != null) authorPk = u0.optString("pk", u0.optString("id", ""));
+            }
         } catch (Throwable ignored) {}
 
         boolean isReel = url.toLowerCase(java.util.Locale.US).contains("/reel");
@@ -1469,7 +1490,19 @@ public final class InstagramBridge {
                 : "/media/" + mediaId + "/unlike/";
 
         // Human-like: feed warm-up before liking (real app always has feed traffic)
-        if (wantLike) warmUpFeed(auth);
+        if (wantLike) {
+            warmUpFeed(auth);
+            if ("v2".equalsIgnoreCase(mode)) {
+                if (!authorPk.isEmpty()) {
+                    try {
+                        request(auth, "GET", IG_API + "/users/" + authorPk + "/info/", null);
+                    } catch (Throwable ignored) {}
+                }
+                try {
+                    Thread.sleep(1200 + new java.util.Random().nextInt(1300));
+                } catch (InterruptedException ignored) {}
+            }
+        }
 
         // Real nav chain from DEX (LX/03dc / LX/03b1): comma-separated colon tuples
         String navChain = isReel ? navChainClips() : navChainMainFeed();
