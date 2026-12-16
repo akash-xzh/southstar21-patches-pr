@@ -12,6 +12,7 @@ import app.southstar21.extension.instagram.consciousgate.ConsciousGatePatch;
 import app.southstar21.extension.instagram.liquidglass.LiquidGlassNavBarPatch;
 import app.southstar21.extension.instagram.navbuttons.HideNavigationButtonsPatch;
 import app.southstar21.extension.instagram.profilepicture.ViewProfilePicturePatch;
+import app.southstar21.extension.instagram.proxy.AppProxy;
 import app.southstar21.extension.instagram.reels.DisableReelsPatch;
 
 /** Registry and storage of every patch's settings. */
@@ -35,7 +36,8 @@ public final class Settings {
                 DisableReelsPatch.SETTINGS,
                 HideAdsPatch.SETTINGS,
                 ConsciousGatePatch.SETTINGS,
-                ViewProfilePicturePatch.SETTINGS
+                ViewProfilePicturePatch.SETTINGS,
+                AppProxy.SETTINGS
         );
     }
 

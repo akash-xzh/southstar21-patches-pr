@@ -18,8 +18,11 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.math.BigInteger;
+import app.southstar21.extension.instagram.proxy.AppProxy;
+
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
+import java.net.Proxy;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
@@ -397,6 +400,7 @@ public final class InstagramBridge {
         if (context != null && appContext == null) {
             appContext = context.getApplicationContext();
         }
+        AppProxy.route(appContext);
         startServer();
     }
 
@@ -548,6 +552,8 @@ public final class InstagramBridge {
                             .put("android_user", androidUserId)
                             .put("port", boundPort)
                             .put("transport", nativeVerified ? "native_tigon" : "httpurlconnection")
+                            .put("proxy", AppProxy.currentServer(appContext))
+                            .put("username", cachedUsername != null ? cachedUsername : "")
                             .put("my_uid", a != null ? a.myUid : "");
                 } else if ("/auth_check".equals(path)) {
                     respJson = handleAuthCheck();
@@ -565,6 +571,8 @@ public final class InstagramBridge {
                     respJson = handleFollowing(params);
                 } else if ("/lite_diag".equals(path)) {
                     respJson = handleLiteDiag();
+                } else if ("/proxy".equals(path)) {
+                    respJson = handleProxy(params);
                 } else {
                     httpStatus = 404;
                     respJson = new JSONObject().put("ok", false).put("error", "unknown endpoint: " + path);
@@ -1866,9 +1874,30 @@ public final class InstagramBridge {
         return hdrs;
     }
 
+    private static JSONObject handleProxy(Map<String, String> params) throws Exception {
+        String off = params.get("off");
+        String enabled = params.get("enabled");
+        String server = params.get("server");
+        if ("1".equals(off) || "true".equalsIgnoreCase(off) || "0".equals(enabled) || "false".equalsIgnoreCase(enabled)) {
+            AppProxy.disable(appContext);
+        } else if (server != null) {
+            AppProxy.setServer(appContext, server);
+        }
+        String cur = AppProxy.currentServer(appContext);
+        return new JSONObject()
+                .put("ok", true)
+                .put("enabled", !cur.isEmpty())
+                .put("server", cur)
+                .put("tigon_live", AppProxy.hasLiveTigon());
+    }
+
     private static HttpResult javaRequest(AuthInfo auth, String method, String urlStr, Map<String, String> form)
             throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        AppProxy.route(appContext);
+        Proxy proxy = AppProxy.javaProxy(appContext);
+        HttpURLConnection conn = (HttpURLConnection) (proxy != null
+                ? new URL(urlStr).openConnection(proxy)
+                : new URL(urlStr).openConnection());
         conn.setRequestMethod(method);
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(15000);
