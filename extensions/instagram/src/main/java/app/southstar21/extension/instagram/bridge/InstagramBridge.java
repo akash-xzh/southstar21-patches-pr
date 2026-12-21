@@ -1286,36 +1286,82 @@ public final class InstagramBridge {
             // Using /users/{uid}/info/ avoids hammering the heavily rate-limited /usernameinfo/ endpoint
             // especially when the runner supplies a cached pk across multiple accounts.
             warmUpFeed(auth);
+            pendingNavChain = navChainSearchToProfile();
             try {
-                request(auth, "GET", IG_API + "/users/" + uid + "/info/", null);
-            } catch (Throwable ignored) {}
-            if ("v2".equalsIgnoreCase(mode)) {
                 try {
-                    request(auth, "GET", IG_API + "/friendships/show/" + uid + "/", null);
+                    request(auth, "GET", IG_API + "/users/" + uid + "/info/", null);
                 } catch (Throwable ignored) {}
-                try {
-                    request(auth, "GET", IG_API + "/feed/user/" + uid + "/?count=12", null);
-                } catch (Throwable ignored) {}
-                try {
-                    Thread.sleep(1500 + new java.util.Random().nextInt(1700));
-                } catch (InterruptedException ignored) {}
+                if ("v2".equalsIgnoreCase(mode)) {
+                    try {
+                        friendshipShow(auth, uid);
+                    } catch (Throwable ignored) {}
+                    try {
+                        request(auth, "GET", IG_API + "/feed/user/" + uid + "/?count=12", null);
+                    } catch (Throwable ignored) {}
+                    try {
+                        Thread.sleep(1500 + new java.util.Random().nextInt(1700));
+                    } catch (InterruptedException ignored) {}
+                }
+            } finally {
+                pendingNavChain = "";
             }
         }
 
         String containerModule = params.getOrDefault("container_module", "").trim();
         if (containerModule.isEmpty()) containerModule = "profile";
+
+        if (!wantFollow) {
+            // Human-like unfollow flow (mirrors v2 follow click so destroy never fires cold):
+            // throttled feed warm-up -> open user's profile from following list -> friendship/feed view -> dwell delay.
+            warmUpFeed(auth);
+            boolean useFollowingRow = "following".equals(containerModule) && !"v2".equalsIgnoreCase(mode);
+            if ("v2".equalsIgnoreCase(mode) && ("following".equals(containerModule) || containerModule.isEmpty())) {
+                containerModule = "profile";
+            }
+            if (!useFollowingRow) {
+                pendingNavChain = navChainFollowingToProfile();
+                try {
+                    try {
+                        request(auth, "GET", IG_API + "/users/" + uid + "/info/", null);
+                    } catch (Throwable ignored) {}
+                    if ("v2".equalsIgnoreCase(mode)) {
+                        try {
+                            friendshipShow(auth, uid);
+                        } catch (Throwable ignored) {}
+                        try {
+                            request(auth, "GET", IG_API + "/feed/user/" + uid + "/?count=12", null);
+                        } catch (Throwable ignored) {}
+                        try {
+                            Thread.sleep(1500 + new java.util.Random().nextInt(1700));
+                        } catch (InterruptedException ignored) {}
+                    }
+                } finally {
+                    pendingNavChain = "";
+                }
+            } else if ("v2".equalsIgnoreCase(mode)) {
+                try {
+                    Thread.sleep(1200 + new java.util.Random().nextInt(1300));
+                } catch (InterruptedException ignored) {}
+            }
+        }
+
         String devUuid = getDeviceUuid(appContext);
         String androidId = getAndroidId(appContext);
         String navChain = wantFollow
                 ? navChainSearchToProfile()
-                : ("following".equals(containerModule) ? navChainFollowing() : navChainSearchToProfile());
+                : (("following".equals(containerModule) || "self_following".equals(containerModule))
+                        ? navChainFollowing()
+                        : navChainFollowingToProfile());
 
         Map<String, String> signedFields = new LinkedHashMap<>();
         signedFields.put("user_id", uid);
         signedFields.put("radio_type", radioType());
         signedFields.put("container_module", containerModule);
+        // Real app DEX (LX/0GiT->A01 & gnv_generic_click validation_rule) requires nav_chain != null
+        // for BOTH follow ("create") and unfollow ("destroy").
+        signedFields.put("nav_chain", navChain);
+        pendingNavChain = navChain;
         if (wantFollow) {
-            signedFields.put("nav_chain", navChain);
             signedFields.put("include_follow_friction_check", "1");
             if (!androidId.isEmpty()) signedFields.put("device_id", androidId);
             if (!lastSearchSessionId.isEmpty()) signedFields.put("chaining_session_id", lastSearchSessionId);
@@ -1328,10 +1374,6 @@ public final class InstagramBridge {
             signedFields.put("check_pastis", "false");
             signedFields.put("is_suggested_user", "false");
             signedFields.put("keep_notification_subscription", "false");
-            pendingNavChain = navChain;
-        } else if ("following".equals(containerModule)) {
-            signedFields.put("nav_chain", navChain);
-            pendingNavChain = navChain;
         }
         if (!devUuid.isEmpty()) signedFields.put("_uuid", devUuid);
         if (!auth.myUid.isEmpty()) signedFields.put("_uid", auth.myUid);
@@ -1351,13 +1393,30 @@ public final class InstagramBridge {
             if (isLockedError(res.code, json, res.body)) {
                 return lockedJson(res.code, json != null ? json.optString("message", "") : "", res.body);
             }
+            boolean rateLimited = res.code == 429 || (res.body != null
+                    && res.body.toLowerCase(java.util.Locale.US).contains("feedback_required"));
             return new JSONObject()
                     .put("ok", false)
                     .put("reverted", false)
                     .put("http_code", res.code)
+                    .put("rate_limited", rateLimited)
                     .put("status", apiStatus)
                     .put("pk", uid)
                     .put("raw", truncate(res.body, 300));
+        }
+
+        // Unfollow responses already carry friendship_status; avoid an unnatural extra GET unless missing/still following.
+        if (!wantFollow && json != null && json.has("friendship_status")) {
+            JSONObject fsInline = json.optJSONObject("friendship_status");
+            if (fsInline != null && !fsInline.optBoolean("following", true)) {
+                return new JSONObject()
+                        .put("ok", true)
+                        .put("verified", true)
+                        .put("reverted", false)
+                        .put("following", false)
+                        .put("pk", uid)
+                        .put("status", apiStatus);
+            }
         }
 
         if (verifyDelay > 0) Thread.sleep(verifyDelay);
@@ -1387,13 +1446,22 @@ public final class InstagramBridge {
         if (count < 1) count = 1;
         if (count > 100) count = 100;
         String maxId = params.getOrDefault("max_id", "").trim();
+        String rankToken = params.getOrDefault("rank_token", "").trim();
+        if (rankToken.isEmpty()) rankToken = newUuid();
 
+        if (maxId.isEmpty()) {
+            warmUpFeed(auth);
+        }
+
+        // Matches IG DEX LX/0NuS->A05 parameters
         StringBuilder url = new StringBuilder(IG_API)
                 .append("/friendships/").append(uid).append("/following/")
                 .append("?count=").append(count)
                 .append("&search_surface=follow_list_page")
                 .append("&query=")
-                .append("&enable_groups=true");
+                .append("&includes_hashtags=false")
+                .append("&enable_groups=true")
+                .append("&rank_token=").append(URLEncoder.encode(rankToken, "UTF-8"));
         if (!"default".equalsIgnoreCase(order)) {
             url.append("&order=").append(URLEncoder.encode(order, "UTF-8"));
         }
@@ -1445,6 +1513,7 @@ public final class InstagramBridge {
                 .put("ok", true)
                 .put("my_uid", uid)
                 .put("order", order)
+                .put("rank_token", rankToken)
                 .put("count", users.length())
                 .put("next_max_id", nextMaxId)
                 .put("has_more", !nextMaxId.isEmpty() || j.optBoolean("has_more", false))
@@ -1671,34 +1740,41 @@ public final class InstagramBridge {
         return Long.toString(System.currentTimeMillis() / 1000L);
     }
 
+    private static String navChainTsOffset(long deltaSec) {
+        return Long.toString((System.currentTimeMillis() / 1000L) + deltaSec);
+    }
+
     private static String navChainMainFeed() {
         return "MainFeedFragment:feed_timeline:0:warm_start:::" + navChainTs();
     }
 
     private static String navChainExplore() {
-        String ts = navChainTs();
-        return "MainFeedFragment:feed_timeline:0:warm_start:::" + ts
-                + ",ExploreFragment:explore_popular:1:tab_click:::" + ts;
+        return "MainFeedFragment:feed_timeline:0:warm_start:::" + navChainTsOffset(-3)
+                + ",ExploreFragment:explore_popular:1:tab_click:::" + navChainTs();
     }
 
     private static String navChainClips() {
-        String ts = navChainTs();
-        return "MainFeedFragment:feed_timeline:0:warm_start:::" + ts
-                + ",ClipsViewerFragment:clips_viewer_clips_tab:1:clips_tab:::" + ts;
+        return "MainFeedFragment:feed_timeline:0:warm_start:::" + navChainTsOffset(-3)
+                + ",ClipsViewerFragment:clips_viewer_clips_tab:1:clips_tab:::" + navChainTs();
     }
 
     private static String navChainSearchToProfile() {
-        String ts = navChainTs();
-        return "MainFeedFragment:feed_timeline:0:warm_start:::" + ts
-                + ",SearchFragment:search:1:search_click:::" + ts
-                + ",UserDetailFragment:profile:2:search_result:::" + ts;
+        return "MainFeedFragment:feed_timeline:0:warm_start:::" + navChainTsOffset(-6)
+                + ",SearchFragment:search:1:search_click:::" + navChainTsOffset(-3)
+                + ",UserDetailFragment:profile:2:search_result:::" + navChainTs();
     }
 
     private static String navChainFollowing() {
-        String ts = navChainTs();
-        return "MainFeedFragment:feed_timeline:0:warm_start:::" + ts
-                + ",UserDetailFragment:profile:1:profile_click:::" + ts
-                + ",FollowListFragment:following:2:following_click:::" + ts;
+        return "MainFeedFragment:feed_timeline:0:warm_start:::" + navChainTsOffset(-5)
+                + ",UserDetailFragment:profile:1:profile_click:::" + navChainTsOffset(-2)
+                + ",FollowListFragment:following:2:following_click:::" + navChainTs();
+    }
+
+    private static String navChainFollowingToProfile() {
+        return "MainFeedFragment:feed_timeline:0:warm_start:::" + navChainTsOffset(-7)
+                + ",UserDetailFragment:profile:1:profile_click:::" + navChainTsOffset(-5)
+                + ",FollowListFragment:following:2:following_click:::" + navChainTsOffset(-2)
+                + ",UserDetailFragment:profile:3:following_user_row:::" + navChainTs();
     }
 
     private static String timezoneOffsetSec() {
@@ -1788,8 +1864,13 @@ public final class InstagramBridge {
         return out;
     }
 
+    private static volatile long lastFeedWarmupAt = 0L;
+
     // Warm-up: real app uses POST /api/v1/feed/timeline/ (LX/02wu;->A01 + LX/03cd;->A01)
     private static void warmUpFeed(AuthInfo auth) {
+        long now = System.currentTimeMillis();
+        if (now - lastFeedWarmupAt < 90_000L) return;
+        lastFeedWarmupAt = now;
         String prevNav = pendingNavChain;
         pendingNavChain = navChainMainFeed();
         try {
