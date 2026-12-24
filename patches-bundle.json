@@ -1,8 +1,8 @@
 {
-  "created_at": "2026-12-24T13:10:00",
-  "description": "Instagram & Instagram Lite bridge v1.7.18 (expands bridge port pool to 48913-49999 odd/even for 500+ clones; keeps v2 unfollow, /following DEX params, /ip, App-only proxy).",
-  "download_url": "https://github.com/akash-xzh/southstar21-patches-pr/releases/download/v1.7.18/patches-1.7.18.mpp",
+  "created_at": "2026-12-24T15:02:00",
+  "description": "Instagram & Instagram Lite bridge v1.7.19 (adds exported BridgeWakeReceiver app.southstar21.bridge.START for silent background bridge wake without opening the app UI).",
+  "download_url": "https://github.com/akash-xzh/southstar21-patches-pr/releases/download/v1.7.19/patches-1.7.19.mpp",
   "signature_download_url": "",
-  "version": "1.7.18",
+  "version": "1.7.19",
   "public_key": "jUJZDs270StPJSIZ5KsoL1uPrFnrTGZMKgAtf/FxdQE="
 }

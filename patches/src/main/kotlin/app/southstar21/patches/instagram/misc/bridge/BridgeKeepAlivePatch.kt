@@ -7,6 +7,8 @@ import app.southstar21.patches.instagram.shared.Constants.COMPATIBILITY_INSTAGRA
 import org.w3c.dom.Element
 
 private const val BRIDGE_SERVICE = "app.southstar21.extension.instagram.bridge.BridgeService"
+private const val BRIDGE_WAKE_RECEIVER = "app.southstar21.extension.instagram.bridge.BridgeWakeReceiver"
+private const val ACTION_WAKE_START = "app.southstar21.bridge.START"
 
 /**
  * Declares the bridge's foreground service in the patched app's manifest.
@@ -27,18 +29,45 @@ private fun bridgeKeepAlivePatch(appName: String, compatibility: Compatibility) 
             val application = doc.getElementsByTagName("application").item(0) as? Element
                 ?: error("AndroidManifest.xml has no <application>")
 
+            var hasService = false
             val services = doc.getElementsByTagName("service")
             for (i in 0 until services.length) {
                 val existing = services.item(i) as? Element ?: continue
-                if (existing.getAttribute("android:name") == BRIDGE_SERVICE) return@use
+                if (existing.getAttribute("android:name") == BRIDGE_SERVICE) {
+                    hasService = true
+                    break
+                }
+            }
+            if (!hasService) {
+                val service = doc.createElement("service")
+                service.setAttribute("android:name", BRIDGE_SERVICE)
+                service.setAttribute("android:exported", "false")
+                service.setAttribute("android:foregroundServiceType", "dataSync")
+                service.setAttribute("android:stopWithTask", "false")
+                application.appendChild(service)
             }
 
-            val service = doc.createElement("service")
-            service.setAttribute("android:name", BRIDGE_SERVICE)
-            service.setAttribute("android:exported", "false")
-            service.setAttribute("android:foregroundServiceType", "dataSync")
-            service.setAttribute("android:stopWithTask", "false")
-            application.appendChild(service)
+            var hasReceiver = false
+            val receivers = doc.getElementsByTagName("receiver")
+            for (i in 0 until receivers.length) {
+                val existing = receivers.item(i) as? Element ?: continue
+                if (existing.getAttribute("android:name") == BRIDGE_WAKE_RECEIVER) {
+                    hasReceiver = true
+                    break
+                }
+            }
+            if (!hasReceiver) {
+                val receiver = doc.createElement("receiver")
+                receiver.setAttribute("android:name", BRIDGE_WAKE_RECEIVER)
+                receiver.setAttribute("android:enabled", "true")
+                receiver.setAttribute("android:exported", "true")
+                val filter = doc.createElement("intent-filter")
+                val action = doc.createElement("action")
+                action.setAttribute("android:name", ACTION_WAKE_START)
+                filter.appendChild(action)
+                receiver.appendChild(filter)
+                application.appendChild(receiver)
+            }
         }
     }
 }
