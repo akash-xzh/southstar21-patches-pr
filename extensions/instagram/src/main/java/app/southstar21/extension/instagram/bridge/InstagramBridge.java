@@ -588,6 +588,13 @@ public final class InstagramBridge {
                     respJson = handleProxy(params);
                 } else if ("/ip".equals(path)) {
                     respJson = handleIp();
+                } else if ("/stop".equals(path)) {
+                    respJson = new JSONObject().put("ok", true).put("stopping", true).put("port", boundPort);
+                    final Context ctx = appContext;
+                    new Thread(() -> {
+                        try { Thread.sleep(150); } catch (Throwable ignored) {}
+                        BridgeService.stop(ctx);
+                    }, "ig-bridge-stop").start();
                 } else {
                     httpStatus = 404;
                     respJson = new JSONObject().put("ok", false).put("error", "unknown endpoint: " + path);

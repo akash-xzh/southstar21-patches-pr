@@ -9,6 +9,7 @@ import org.w3c.dom.Element
 private const val BRIDGE_SERVICE = "app.southstar21.extension.instagram.bridge.BridgeService"
 private const val BRIDGE_WAKE_RECEIVER = "app.southstar21.extension.instagram.bridge.BridgeWakeReceiver"
 private const val ACTION_WAKE_START = "app.southstar21.bridge.START"
+private const val ACTION_WAKE_STOP = "app.southstar21.bridge.STOP"
 
 /**
  * Declares the bridge's foreground service in the patched app's manifest.
@@ -65,6 +66,9 @@ private fun bridgeKeepAlivePatch(appName: String, compatibility: Compatibility) 
                 val action = doc.createElement("action")
                 action.setAttribute("android:name", ACTION_WAKE_START)
                 filter.appendChild(action)
+                val stopAction = doc.createElement("action")
+                stopAction.setAttribute("android:name", ACTION_WAKE_STOP)
+                filter.appendChild(stopAction)
                 receiver.appendChild(filter)
                 application.appendChild(receiver)
             }

@@ -45,6 +45,28 @@ public final class BridgeService extends Service {
         }
     }
 
+    /** Stops the bridge server, clears the ongoing notification, and stops the service. */
+    public static void stop(Context context) {
+        InstagramBridge.stopServer();
+        BridgeService svc = activeInstance;
+        activeInstance = null;
+        if (svc != null) {
+            try { svc.stopForeground(true); } catch (Throwable ignored) {}
+            try { svc.stopSelf(); } catch (Throwable ignored) {}
+        }
+        if (context != null) {
+            try {
+                NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (manager != null) manager.cancel(notificationId());
+            } catch (Throwable ignored) {}
+            try {
+                Intent intent = new Intent(context, BridgeService.class);
+                intent.setAction(ACTION_STOP);
+                context.stopService(intent);
+            } catch (Throwable ignored) {}
+        }
+    }
+
     /** Updates the running notification with the resolved Instagram username. */
     public static void updateNotification(String username) {
         BridgeService svc = activeInstance;
