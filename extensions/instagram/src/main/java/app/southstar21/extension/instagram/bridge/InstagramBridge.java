@@ -487,16 +487,29 @@ public final class InstagramBridge {
         androidUserId = android.os.Process.myUid() / 100000;
         if (!STARTED.compareAndSet(false, true)) return;
         Thread t = new Thread(() -> {
-            int[] candidates = isLiteApp()
+            boolean lite = isLiteApp();
+            int[] preferred = lite
                     ? (androidUserId == 0 ? PORTS_LITE_MAIN : PORTS_LITE_CLONE)
                     : (androidUserId == 0 ? PORTS_MAIN : PORTS_CLONE);
             ServerSocket server = null;
-            for (int p : candidates) {
+            for (int p : preferred) {
                 try {
                     server = new ServerSocket(p, 16, InetAddress.getByName("127.0.0.1"));
                     boundPort = p;
                     break;
                 } catch (Throwable ignored) {}
+            }
+            // Wide overflow pool so 500+ clones never run out of bridge ports:
+            // IG Lite -> even ports 48966..49998; IG Main -> odd ports 48921..49999.
+            if (server == null) {
+                int start = lite ? 48966 : 48921;
+                for (int p = start; p <= 49999; p += 2) {
+                    try {
+                        server = new ServerSocket(p, 16, InetAddress.getByName("127.0.0.1"));
+                        boundPort = p;
+                        break;
+                    } catch (Throwable ignored) {}
+                }
             }
             if (server == null) {
                 STARTED.set(false);
