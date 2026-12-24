@@ -18,7 +18,29 @@ import android.os.IBinder;
 public final class BridgeService extends Service {
     private static final String CHANNEL_ID = "pr_bridge";
     private static final String ACTION_STOP = "app.southstar21.extension.instagram.bridge.STOP";
+    private static final String PREFS_NAME = "southstar21_bridge";
+    private static final String KEY_STOPPED = "bridge_stopped";
     private static volatile BridgeService activeInstance;
+
+    public static boolean isStopped(Context context) {
+        if (context == null) return false;
+        try {
+            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getBoolean(KEY_STOPPED, false);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static void setStopped(Context context, boolean stopped) {
+        if (context == null) return;
+        try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_STOPPED, stopped)
+                    .commit();
+        } catch (Throwable ignored) {}
+    }
 
     private static int notificationId() {
         int userId = android.os.Process.myUid() / 100000;
@@ -47,6 +69,7 @@ public final class BridgeService extends Service {
 
     /** Stops the bridge server, clears the ongoing notification, and stops the service. */
     public static void stop(Context context) {
+        if (context != null) setStopped(context, true);
         InstagramBridge.stopServer();
         BridgeService svc = activeInstance;
         activeInstance = null;
@@ -93,6 +116,7 @@ public final class BridgeService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            setStopped(getApplicationContext(), true);
             InstagramBridge.stopServer();
             activeInstance = null;
             try {

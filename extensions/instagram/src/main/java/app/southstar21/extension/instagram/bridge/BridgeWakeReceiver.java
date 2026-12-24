@@ -23,7 +23,9 @@ public final class BridgeWakeReceiver extends BroadcastReceiver {
             BridgeService.stop(context.getApplicationContext());
         } else if (ACTION_START.equals(action) || action == null) {
             Log.i(TAG, "Silent wake received for " + context.getPackageName());
-            BridgeService.start(context.getApplicationContext());
+            Context appCtx = context.getApplicationContext();
+            BridgeService.setStopped(appCtx, false);
+            BridgeService.start(appCtx);
         }
     }
 }

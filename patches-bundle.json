@@ -1,8 +1,8 @@
 {
-  "created_at": "2026-12-24T15:14:00",
-  "description": "Instagram & Instagram Lite bridge v1.7.20 (adds /stop endpoint and app.southstar21.bridge.STOP receiver to cleanly close bridge ports and clear notifications).",
-  "download_url": "https://github.com/akash-xzh/southstar21-patches-pr/releases/download/v1.7.20/patches-1.7.20.mpp",
+  "created_at": "2026-12-24T15:46:00",
+  "description": "Instagram & Instagram Lite bridge v1.7.21 (persists stopped flag across KeepWarmReceiver/background wakeups until explicit START wake or app open).",
+  "download_url": "https://github.com/akash-xzh/southstar21-patches-pr/releases/download/v1.7.21/patches-1.7.21.mpp",
   "signature_download_url": "",
-  "version": "1.7.20",
+  "version": "1.7.21",
   "public_key": "jUJZDs270StPJSIZ5KsoL1uPrFnrTGZMKgAtf/FxdQE="
 }

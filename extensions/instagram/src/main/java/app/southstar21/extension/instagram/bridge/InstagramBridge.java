@@ -392,6 +392,7 @@ public final class InstagramBridge {
     /** Starts the bridge from an activity and asks for the foreground service that keeps it alive. */
     public static void install(Activity activity) {
         if (activity == null) return;
+        BridgeService.setStopped(activity.getApplicationContext(), false);
         install((Context) activity);
         BridgeService.start(activity.getApplicationContext());
     }
@@ -409,19 +410,19 @@ public final class InstagramBridge {
     /** Starts the bridge and the keep-alive service from a plain context (Instagram Lite's hook). */
     public static void installAndKeepAlive(Context context) {
         if (context == null) return;
-        install(context);
-        BridgeService.start(context.getApplicationContext());
-        // On Android 12+, starting a foreground service from Application.onCreate can be rejected
-        // if the process started in the background (common for clones & Work Profile). Register
-        // an ActivityLifecycleCallbacks so BridgeService also starts once any Activity is resumed.
+        Context appCtx = context.getApplicationContext();
+        // Register lifecycle callbacks first so manually opening the app clears a prior Kill All.
         if (context instanceof android.app.Application && LIFECYCLE_REGISTERED.compareAndSet(false, true)) {
             ((android.app.Application) context).registerActivityLifecycleCallbacks(
                     new android.app.Application.ActivityLifecycleCallbacks() {
                         @Override public void onActivityCreated(Activity a, android.os.Bundle b) {}
                         @Override public void onActivityStarted(Activity a) {}
                         @Override public void onActivityResumed(Activity a) {
+                            Context ctx = a.getApplicationContext();
+                            BridgeService.setStopped(ctx, false);
+                            install(ctx);
                             if (!BridgeService.isRunning()) {
-                                BridgeService.start(a.getApplicationContext());
+                                BridgeService.start(ctx);
                             }
                         }
                         @Override public void onActivityPaused(Activity a) {}
@@ -430,6 +431,13 @@ public final class InstagramBridge {
                         @Override public void onActivityDestroyed(Activity a) {}
                     });
         }
+        // Respect explicit Kill All / Stop when woken by IG Lite's own KeepWarmReceiver/alarms.
+        if (BridgeService.isStopped(appCtx)) {
+            android.util.Log.i("InstagramBridge", "Skipping auto-start (bridge stopped) for " + appCtx.getPackageName());
+            return;
+        }
+        install(context);
+        BridgeService.start(appCtx);
     }
 
     public static boolean isLiteBridgeApp(Context ctx) {
