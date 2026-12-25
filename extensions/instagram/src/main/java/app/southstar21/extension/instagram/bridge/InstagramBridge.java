@@ -392,14 +392,18 @@ public final class InstagramBridge {
     /** Starts the bridge from an activity and asks for the foreground service that keeps it alive. */
     public static void install(Activity activity) {
         if (activity == null) return;
+        DeviceSpoofer.apply(activity.getApplicationContext());
         BridgeService.setStopped(activity.getApplicationContext(), false);
         install((Context) activity);
         BridgeService.start(activity.getApplicationContext());
     }
 
     public static void install(Context context) {
-        if (context != null && appContext == null) {
-            appContext = context.getApplicationContext();
+        if (context != null) {
+            DeviceSpoofer.apply(context.getApplicationContext());
+            if (appContext == null) {
+                appContext = context.getApplicationContext();
+            }
         }
         AppProxy.route(appContext);
         startServer();
@@ -411,6 +415,8 @@ public final class InstagramBridge {
     public static void installAndKeepAlive(Context context) {
         if (context == null) return;
         Context appCtx = context.getApplicationContext();
+        // Always apply spoofed Build fields first, before IG Lite initializes, even if bridge is stopped.
+        DeviceSpoofer.apply(appCtx);
         // Register lifecycle callbacks first so manually opening the app clears a prior Kill All.
         if (context instanceof android.app.Application && LIFECYCLE_REGISTERED.compareAndSet(false, true)) {
             ((android.app.Application) context).registerActivityLifecycleCallbacks(
@@ -544,17 +550,52 @@ public final class InstagramBridge {
         t.start();
     }
 
+    private static String readHttpLine(InputStream in) throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(128);
+        int b;
+        while ((b = in.read()) != -1) {
+            if (b == '\n') break;
+            if (b != '\r') baos.write(b);
+            if (baos.size() > 16384) break;
+        }
+        if (b == -1 && baos.size() == 0) return null;
+        return new String(baos.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] readExactBytes(InputStream in, int len) throws Exception {
+        if (len <= 0) return new byte[0];
+        if (len > 64 * 1024 * 1024) throw new IllegalArgumentException("body too large: " + len);
+        byte[] buf = new byte[len];
+        int off = 0;
+        while (off < len) {
+            int n = in.read(buf, off, len - off);
+            if (n < 0) break;
+            off += n;
+        }
+        if (off == len) return buf;
+        byte[] out = new byte[off];
+        System.arraycopy(buf, 0, out, 0, off);
+        return out;
+    }
+
     private static void handleClient(Socket socket) {
         try (Socket s = socket) {
-            s.setSoTimeout(45000);
-            BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
-            String reqLine = reader.readLine();
+            s.setSoTimeout(90000);
+            java.io.BufferedInputStream bis = new java.io.BufferedInputStream(s.getInputStream(), 16384);
+            String reqLine = readHttpLine(bis);
             if (reqLine == null || reqLine.isEmpty()) return;
+            int contentLength = 0;
             String line;
-            while ((line = reader.readLine()) != null && !line.isEmpty()) {
-                // drain headers
+            while ((line = readHttpLine(bis)) != null && !line.isEmpty()) {
+                int colon = line.indexOf(':');
+                if (colon > 0) {
+                    String hk = line.substring(0, colon).trim().toLowerCase(java.util.Locale.US);
+                    if ("content-length".equals(hk)) {
+                        contentLength = parseInt(line.substring(colon + 1).trim(), 0);
+                    }
+                }
             }
+            byte[] reqBody = contentLength > 0 ? readExactBytes(bis, contentLength) : new byte[0];
             String[] parts = reqLine.split(" ");
             String target = parts.length > 1 ? parts[1] : "/";
             int qIdx = target.indexOf('?');
@@ -575,7 +616,20 @@ public final class InstagramBridge {
                             .put("transport", nativeVerified ? "native_tigon" : "httpurlconnection")
                             .put("proxy", AppProxy.currentServer(appContext))
                             .put("username", cachedUsername != null ? cachedUsername : "")
-                            .put("my_uid", a != null ? a.myUid : "");
+                            .put("my_uid", a != null ? a.myUid : "")
+                            .put("device_id", DeviceSpoofer.activeId())
+                            .put("device_label", DeviceSpoofer.activeLabel())
+                            .put("device_spoofed", DeviceSpoofer.isSpoofed());
+                } else if ("/device".equals(path)) {
+                    String mode = params.get("mode");
+                    if (mode != null && !mode.isEmpty()) {
+                        String pid = params.get("id");
+                        int bs = parseInt(params.get("batch_size"), 0);
+                        respJson = DeviceSpoofer.saveConfig(appContext, mode, pid, bs);
+                    } else {
+                        boolean presets = "1".equals(params.get("presets")) || "true".equalsIgnoreCase(params.get("presets"));
+                        respJson = DeviceSpoofer.statusJson(appContext, presets);
+                    }
                 } else if ("/auth_check".equals(path)) {
                     respJson = handleAuthCheck();
                 } else if ("/self_check".equals(path)) {
@@ -588,6 +642,12 @@ public final class InstagramBridge {
                     respJson = handleLike(params);
                 } else if ("/browse".equals(path)) {
                     respJson = handleBrowse(params);
+                } else if ("/warmup".equals(path)) {
+                    respJson = handleWarmup(params);
+                } else if ("/upload_cover".equals(path)) {
+                    respJson = handleUploadCover(params, reqBody);
+                } else if ("/upload_media".equals(path)) {
+                    respJson = handleUploadMedia(params, reqBody);
                 } else if ("/following".equals(path)) {
                     respJson = handleFollowing(params);
                 } else if ("/lite_diag".equals(path)) {
@@ -1139,11 +1199,7 @@ public final class InstagramBridge {
                 if (pi != null && pi.versionName != null) ver = pi.versionName;
             }
         } catch (Throwable ignored) {}
-        return "Instagram " + ver + " Android ("
-                + Build.VERSION.SDK_INT + "/" + Build.VERSION.RELEASE
-                + "; 420dpi; 1080x2400; "
-                + Build.MANUFACTURER + "; " + Build.MODEL + "; "
-                + Build.DEVICE + "; " + Build.HARDWARE + "; en_US)";
+        return DeviceSpoofer.formatUserAgent(ver);
     }
 
     private static JSONObject handleAuthCheck() throws Exception {
@@ -2016,6 +2072,327 @@ public final class InstagramBridge {
             }
         }
         return hdrs;
+    }
+
+    /** Human-like warmup sequence: feed timeline, reels_tray, and randomized inbox/explore/reels checks. */
+    private static JSONObject handleWarmup(Map<String, String> params) throws Exception {
+        AuthInfo auth = findAuth();
+        if (auth == null || auth.bearer == null || auth.bearer.isEmpty()) {
+            return new JSONObject().put("ok", false).put("error", "no_auth");
+        }
+        java.util.Random rng = new java.util.Random();
+        org.json.JSONArray steps = new org.json.JSONArray();
+        String mode = params.getOrDefault("mode", "standard");
+
+        // 1. Home feed timeline (force fresh call with authentic nav chain)
+        pendingNavChain = navChainMainFeed();
+        try {
+            Map<String, String> feedForm = new LinkedHashMap<>();
+            feedForm.put("reason", "pull_to_refresh");
+            feedForm.put("is_pull_to_refresh", "1");
+            feedForm.put("is_first_request_after_signup", "0");
+            feedForm.put("bloks_versioning_id", BLOKS_VERSION_ID);
+            feedForm.put("timezone_offset", timezoneOffsetSec());
+            feedForm.put("feed_view_info", "[]");
+            feedForm.put("client_recorded_request_time_ms", Long.toString(System.currentTimeMillis()));
+            String devUuid = getDeviceUuid(appContext);
+            if (!devUuid.isEmpty()) feedForm.put("_uuid", devUuid);
+            if (!auth.myUid.isEmpty()) feedForm.put("_uid", auth.myUid);
+            HttpResult r = request(auth, "POST", IG_API + "/feed/timeline/", feedForm);
+            JSONObject j = parseJson(r.body);
+            if (isLockedError(r.code, j, r.body)) {
+                return lockedJson(r.code, j != null ? j.optString("message", "") : "", r.body);
+            }
+            steps.put("feed_timeline:" + r.code);
+        } finally {
+            pendingNavChain = "";
+        }
+        Thread.sleep(1100 + rng.nextInt(1400));
+
+        // 2. Story tray (every real app open fetches reels_tray)
+        pendingNavChain = navChainMainFeed();
+        try {
+            HttpResult r = request(auth, "GET",
+                    IG_API + "/feed/reels_tray/?reason=pull_to_refresh&timezone_offset=" + timezoneOffsetSec(), null);
+            JSONObject j = parseJson(r.body);
+            if (isLockedError(r.code, j, r.body)) {
+                return lockedJson(r.code, j != null ? j.optString("message", "") : "", r.body);
+            }
+            steps.put("reels_tray:" + r.code);
+        } finally {
+            pendingNavChain = "";
+        }
+
+        if (!"light".equalsIgnoreCase(mode)) {
+            Thread.sleep(1400 + rng.nextInt(1800));
+            int pick = rng.nextInt(3);
+            if (pick == 0) {
+                // Activity / Notifications inbox
+                pendingNavChain = "MainFeedFragment:feed_timeline:0:warm_start:::" + navChainTsOffset(-3)
+                        + ",NewsfeedYouFragment:newsfeed_you:1:tab_click:::" + navChainTs();
+                try {
+                    HttpResult r = request(auth, "GET", IG_API + "/news/inbox/?mark_as_seen=false&timezone_offset=" + timezoneOffsetSec(), null);
+                    steps.put("news_inbox:" + r.code);
+                } finally {
+                    pendingNavChain = "";
+                }
+            } else if (pick == 1) {
+                // Direct inbox check
+                pendingNavChain = "MainFeedFragment:feed_timeline:0:warm_start:::" + navChainTsOffset(-3)
+                        + ",DirectInboxFragment:direct_inbox:1:inbox_click:::" + navChainTs();
+                try {
+                    HttpResult r = request(auth, "GET",
+                            IG_API + "/direct_v2/inbox/?visual_message_return_type=unseen&thread_message_limit=10&persistentBadging=true&limit=20", null);
+                    steps.put("direct_inbox:" + r.code);
+                } finally {
+                    pendingNavChain = "";
+                }
+            } else {
+                // Explore / Reels browse
+                JSONObject b = handleBrowse(params);
+                if (b != null && b.optBoolean("locked", false)) return b;
+                steps.put("explore_reels:ok");
+            }
+        }
+        return new JSONObject()
+                .put("ok", true)
+                .put("steps", steps)
+                .put("device", DeviceSpoofer.activeLabel());
+    }
+
+    private static JSONObject buildDeviceMetaJson() throws Exception {
+        DeviceSpoofer.DeviceProfile p = DeviceSpoofer.getActiveProfile();
+        return new JSONObject()
+                .put("manufacturer", p != null ? p.manufacturer : Build.MANUFACTURER)
+                .put("model", p != null ? p.model : Build.MODEL)
+                .put("android_version", Build.VERSION.SDK_INT)
+                .put("android_release", Build.VERSION.RELEASE);
+    }
+
+    private static HttpResult ruploadBinary(
+            AuthInfo auth,
+            String endpointPath,
+            String entityName,
+            String contentType,
+            String ruploadParamsJson,
+            byte[] data) throws Exception {
+        AppProxy.route(appContext);
+        Proxy proxy = AppProxy.javaProxy(appContext);
+        String urlStr = "https://i.instagram.com" + endpointPath;
+        HttpURLConnection conn = (HttpURLConnection) (proxy != null
+                ? new URL(urlStr).openConnection(proxy)
+                : new URL(urlStr).openConnection());
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(25000);
+        conn.setReadTimeout(60000);
+        if (auth.bearer != null && auth.bearer.startsWith("Cookie:")) {
+            String ck = auth.bearer.substring(7);
+            conn.setRequestProperty("Cookie", ck);
+            String csrf = extractCookieParam(ck, "csrftoken");
+            if (!csrf.isEmpty()) conn.setRequestProperty("X-CSRFToken", csrf);
+        }
+        for (Map.Entry<String, String> h : buildRequestHeaders(auth, true).entrySet()) {
+            conn.setRequestProperty(h.getKey(), h.getValue());
+        }
+        conn.setRequestProperty("X-Instagram-Rupload-Params", ruploadParamsJson);
+        conn.setRequestProperty("X-Entity-Name", entityName);
+        conn.setRequestProperty("X-Entity-Length", Integer.toString(data.length));
+        conn.setRequestProperty("X-Entity-Type", contentType);
+        conn.setRequestProperty("Offset", "0");
+        conn.setRequestProperty("Content-Type", "application/octet-stream");
+        conn.setRequestProperty("X-FB-HTTP-Engine", "Tigon/Liger");
+        conn.setDoOutput(true);
+        conn.setFixedLengthStreamingMode(data.length);
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(data);
+        }
+        int code = conn.getResponseCode();
+        InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        String body = "";
+        if (is != null) {
+            try (InputStream in = is) {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) baos.write(buf, 0, n);
+                body = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+            }
+        }
+        HttpResult res = new HttpResult();
+        res.code = code;
+        res.body = body;
+        return res;
+    }
+
+    /** Uploads JPEG cover thumbnail for a video story or reel using the shared upload_id. */
+    private static JSONObject handleUploadCover(Map<String, String> params, byte[] bytes) throws Exception {
+        if (bytes == null || bytes.length == 0) {
+            return new JSONObject().put("ok", false).put("error", "empty_cover_bytes");
+        }
+        AuthInfo auth = findAuth();
+        if (auth == null || auth.bearer == null || auth.bearer.isEmpty()) {
+            return new JSONObject().put("ok", false).put("error", "no_auth");
+        }
+        String uploadId = params.getOrDefault("upload_id", Long.toString(System.currentTimeMillis()));
+        int width = parseInt(params.get("width"), 1080);
+        int height = parseInt(params.get("height"), 1920);
+        long randHash = 1000000000L + (Math.abs(new java.util.Random().nextLong()) % 8999999999L);
+        String entityName = uploadId + "_0_" + randHash;
+        JSONObject rp = new JSONObject()
+                .put("media_type", 2)
+                .put("upload_id", uploadId)
+                .put("upload_media_height", height)
+                .put("upload_media_width", width)
+                .put("xsharing_user_ids", "[]")
+                .put("image_compression", "{\"lib_name\":\"moz\",\"lib_version\":\"3.1.m\",\"quality\":\"80\"}")
+                .put("retry_context", "{\"num_step_auto_retry\":0,\"num_reupload\":0,\"num_step_manual_retry\":0}");
+        HttpResult r = ruploadBinary(auth, "/rupload_igphoto/" + entityName, entityName, "image/jpeg", rp.toString(), bytes);
+        JSONObject j = parseJson(r.body);
+        if (isLockedError(r.code, j, r.body)) {
+            return lockedJson(r.code, j != null ? j.optString("message", "") : "", r.body);
+        }
+        return new JSONObject()
+                .put("ok", r.code >= 200 && r.code < 300)
+                .put("http_code", r.code)
+                .put("upload_id", uploadId)
+                .put("raw", truncate(r.body, 300));
+    }
+
+    /** Uploads mutated photo or video and configures it as Story, Feed Post, or Reel. */
+    private static JSONObject handleUploadMedia(Map<String, String> params, byte[] bytes) throws Exception {
+        if (bytes == null || bytes.length == 0) {
+            return new JSONObject().put("ok", false).put("error", "empty_media_bytes");
+        }
+        AuthInfo auth = findAuth();
+        if (auth == null || auth.bearer == null || auth.bearer.isEmpty()) {
+            return new JSONObject().put("ok", false).put("error", "no_auth");
+        }
+        String kind = params.getOrDefault("kind", "story").trim().toLowerCase(java.util.Locale.US);
+        String mediaType = params.getOrDefault("type", "photo").trim().toLowerCase(java.util.Locale.US);
+        boolean isVideo = "video".equals(mediaType) || "reel".equals(kind);
+        String uploadId = params.getOrDefault("upload_id", Long.toString(System.currentTimeMillis()));
+        int width = parseInt(params.get("width"), 1080);
+        int height = parseInt(params.get("height"), "post".equals(kind) ? 1080 : 1920);
+        int durationMs = parseInt(params.get("duration_ms"), 5000);
+        String caption = params.getOrDefault("caption", "");
+
+        long randHash = 1000000000L + (Math.abs(new java.util.Random().nextLong()) % 8999999999L);
+        String entityName = uploadId + "_0_" + randHash;
+        String endpoint = isVideo ? ("/rupload_igvideo/" + entityName) : ("/rupload_igphoto/" + entityName);
+        String mime = isVideo ? "video/mp4" : "image/jpeg";
+
+        JSONObject rp = new JSONObject()
+                .put("media_type", isVideo ? 2 : 1)
+                .put("upload_id", uploadId)
+                .put("upload_media_height", height)
+                .put("upload_media_width", width)
+                .put("xsharing_user_ids", "[]")
+                .put("retry_context", "{\"num_step_auto_retry\":0,\"num_reupload\":0,\"num_step_manual_retry\":0}");
+        if (isVideo) {
+            rp.put("upload_media_duration_ms", durationMs);
+            if ("reel".equals(kind)) {
+                rp.put("is_clips_video", "1");
+            } else {
+                rp.put("for_album", "1");
+            }
+        } else {
+            rp.put("image_compression", "{\"lib_name\":\"moz\",\"lib_version\":\"3.1.m\",\"quality\":\"80\"}");
+        }
+
+        HttpResult upRes = ruploadBinary(auth, endpoint, entityName, mime, rp.toString(), bytes);
+        JSONObject upJson = parseJson(upRes.body);
+        if (isLockedError(upRes.code, upJson, upRes.body)) {
+            return lockedJson(upRes.code, upJson != null ? upJson.optString("message", "") : "", upRes.body);
+        }
+        if (upRes.code < 200 || upRes.code >= 300) {
+            return new JSONObject()
+                    .put("ok", false)
+                    .put("stage", "rupload")
+                    .put("http_code", upRes.code)
+                    .put("error", truncate(upRes.body, 400));
+        }
+
+        // Brief realistic processing delay before configure
+        Thread.sleep(isVideo ? 2200L : 900L);
+
+        long nowSec = System.currentTimeMillis() / 1000L;
+        String devUuid = getDeviceUuid(appContext);
+        String camSession = newUuid();
+        JSONObject payload = new JSONObject();
+        payload.put("upload_id", uploadId);
+        payload.put("source_type", "4");
+        payload.put("timezone_offset", timezoneOffsetSec());
+        payload.put("camera_session_id", camSession);
+        payload.put("_uuid", devUuid);
+        if (!auth.myUid.isEmpty()) payload.put("_uid", auth.myUid);
+        payload.put("device", buildDeviceMetaJson());
+        payload.put("extra", new JSONObject().put("source_width", width).put("source_height", height));
+        payload.put("edits", new JSONObject()
+                .put("crop_original_size", new org.json.JSONArray().put(width).put(height))
+                .put("crop_center", new org.json.JSONArray().put(0.0).put(0.0))
+                .put("crop_zoom", 1.0));
+
+        String cfgUrl;
+        if ("story".equals(kind)) {
+            payload.put("configure_mode", "1");
+            payload.put("camera_entry_point", "360");
+            payload.put("client_shared_at", Long.toString(nowSec - 2));
+            payload.put("client_timestamp", Long.toString(nowSec));
+            if (isVideo) {
+                double durSec = durationMs / 1000.0;
+                payload.put("length", durSec);
+                payload.put("video_result", "");
+                payload.put("clips", new org.json.JSONArray().put(
+                        new JSONObject().put("length", durSec).put("source_type", "4")));
+                cfgUrl = IG_API + "/media/configure_to_story/?video=1";
+            } else {
+                cfgUrl = IG_API + "/media/configure_to_story/";
+            }
+            pendingNavChain = "MainFeedFragment:feed_timeline:0:warm_start:::" + navChainTsOffset(-5)
+                    + ",QuickCaptureFragment:reel_composer_camera:1:camera_click:::" + navChainTs();
+        } else if ("reel".equals(kind) || isVideo) {
+            double durSec = durationMs / 1000.0;
+            payload.put("caption", caption);
+            payload.put("clips_share_preview_to_feed", "1");
+            payload.put("length", durSec);
+            payload.put("video_result", "");
+            payload.put("clips", new org.json.JSONArray().put(
+                    new JSONObject().put("length", durSec).put("source_type", "4")));
+            cfgUrl = IG_API + "/media/configure_to_clips/?video=1";
+            pendingNavChain = "MainFeedFragment:feed_timeline:0:warm_start:::" + navChainTsOffset(-6)
+                    + ",ClipsShareSheetFragment:clips_share_sheet:1:share_click:::" + navChainTs();
+        } else {
+            payload.put("caption", caption);
+            payload.put("scene_capture_type", "");
+            cfgUrl = IG_API + "/media/configure/";
+            pendingNavChain = "MainFeedFragment:feed_timeline:0:warm_start:::" + navChainTsOffset(-6)
+                    + ",FollowersShareFragment:metadata_followers_share:1:share_click:::" + navChainTs();
+        }
+
+        Map<String, String> form = new LinkedHashMap<>();
+        form.put("signed_body", "SIGNATURE." + payload.toString());
+        HttpResult cfgRes;
+        try {
+            cfgRes = request(auth, "POST", cfgUrl, form);
+        } finally {
+            pendingNavChain = "";
+        }
+        JSONObject cfgJson = parseJson(cfgRes.body);
+        if (isLockedError(cfgRes.code, cfgJson, cfgRes.body)) {
+            return lockedJson(cfgRes.code, cfgJson != null ? cfgJson.optString("message", "") : "", cfgRes.body);
+        }
+        boolean ok = cfgRes.code >= 200 && cfgRes.code < 300
+                && cfgJson != null && "ok".equalsIgnoreCase(cfgJson.optString("status", ""));
+        String mediaId = cfgJson != null && cfgJson.optJSONObject("media") != null
+                ? cfgJson.optJSONObject("media").optString("id", "") : "";
+        return new JSONObject()
+                .put("ok", ok)
+                .put("kind", kind)
+                .put("type", isVideo ? "video" : "photo")
+                .put("http_code", cfgRes.code)
+                .put("upload_id", uploadId)
+                .put("media_id", mediaId)
+                .put("error", ok ? "" : truncate(cfgRes.body, 400));
     }
 
     /** Egress IP as seen from THIS app process (proxy or VPN path), for per-account routing checks. */

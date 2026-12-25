@@ -10,6 +10,7 @@ private const val BRIDGE_SERVICE = "app.southstar21.extension.instagram.bridge.B
 private const val BRIDGE_WAKE_RECEIVER = "app.southstar21.extension.instagram.bridge.BridgeWakeReceiver"
 private const val ACTION_WAKE_START = "app.southstar21.bridge.START"
 private const val ACTION_WAKE_STOP = "app.southstar21.bridge.STOP"
+private const val ACTION_SET_DEVICE = "app.southstar21.bridge.SET_DEVICE"
 
 /**
  * Declares the bridge's foreground service in the patched app's manifest.
@@ -52,9 +53,25 @@ private fun bridgeKeepAlivePatch(appName: String, compatibility: Compatibility) 
             val receivers = doc.getElementsByTagName("receiver")
             for (i in 0 until receivers.length) {
                 val existing = receivers.item(i) as? Element ?: continue
-                if (existing.getAttribute("android:name") == BRIDGE_WAKE_RECEIVER) {
+                val rName = existing.getAttribute("android:name")
+                if (rName == BRIDGE_WAKE_RECEIVER) {
                     hasReceiver = true
-                    break
+                }
+                // Isolate Meta's cross-app family_device_id / phone_id sync so clones never share phone_id
+                var isPhoneIdReceiver = rName.contains("PhoneId", ignoreCase = true)
+                if (!isPhoneIdReceiver) {
+                    val actions = existing.getElementsByTagName("action")
+                    for (j in 0 until actions.length) {
+                        val act = actions.item(j) as? Element ?: continue
+                        if (act.getAttribute("android:name") == "com.facebook.GET_PHONE_ID") {
+                            isPhoneIdReceiver = true
+                            break
+                        }
+                    }
+                }
+                if (isPhoneIdReceiver) {
+                    existing.setAttribute("android:enabled", "false")
+                    existing.setAttribute("android:exported", "false")
                 }
             }
             if (!hasReceiver) {
@@ -69,6 +86,9 @@ private fun bridgeKeepAlivePatch(appName: String, compatibility: Compatibility) 
                 val stopAction = doc.createElement("action")
                 stopAction.setAttribute("android:name", ACTION_WAKE_STOP)
                 filter.appendChild(stopAction)
+                val deviceAction = doc.createElement("action")
+                deviceAction.setAttribute("android:name", ACTION_SET_DEVICE)
+                filter.appendChild(deviceAction)
                 receiver.appendChild(filter)
                 application.appendChild(receiver)
             }
